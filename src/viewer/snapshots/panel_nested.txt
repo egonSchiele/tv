@@ -1,0 +1,26 @@
+"┌────────────────────────────────────────────────┐"
+"│ meta                                  │ gone │ │"
+"│ {"labels":["bug","ci"],"draft":false} │      │ │"
+"├────────────────────────────────────────────────┤"
+"│ meta · row 1                                   │"
+"│ {                                              │"
+"│   "labels": [                                  │"
+"│     "bug",                                     │"
+"│     "ci"                                       │"
+"│   ],                                           │"
+"│   "draft": false                               │"
+"│ }                                              │"
+"│                                                │"
+"│ Comments                                       │"
+"│ none yet                                       │"
+"│                                                │"
+"│                                                │"
+"├────────────────────────────────────────────────┤"
+"│ row 1/1  col 1/2  ·  PgDn scroll  Esc close    │"
+"└────────────────────────────────────────────────┘"
+--- styles
+row 1: 1..40 BOLD, 41..47 BOLD
+row 2: 1..40 BOLD | REVERSED, 40..41 fg=Indexed(252) bg=Indexed(236), 41..47 fg=Indexed(252) bg=Indexed(236) DIM, 47..48 fg=Indexed(252) bg=Indexed(236)
+row 4: 2..48 BOLD
+row 13: 2..10 BOLD
+row 14: 2..10 DIM

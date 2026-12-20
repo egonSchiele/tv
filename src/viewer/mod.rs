@@ -64,9 +64,13 @@ fn event_loop(
     Ok(())
 }
 
-/// Tell `app` how big the grid is on a screen of this size. Called before
-/// every draw, so a resize is picked up on the next frame.
+/// Tell `app` how big the grid and the panel are on a screen of this size.
+/// Called before every draw, so a resize is picked up on the next frame.
 fn fit_viewport(app: &mut App, screen: Rect) {
-    let grid = render::areas(screen).body;
-    app.set_viewport(grid.width, grid.height);
+    let areas = render::areas(screen, app);
+    app.set_viewport(areas.body.width, areas.body.height);
+    if let Some(panel) = areas.panel {
+        let text_lines = render::panel_lines(app, panel.text.width).len();
+        app.set_panel_size(usize::from(panel.text.height), text_lines);
+    }
 }

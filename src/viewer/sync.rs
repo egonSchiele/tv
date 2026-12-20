@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn a_goto_waits_until_the_grid() {
         let mut fixture = start(table());
-        fixture.app.mode = Mode::Detail;
+        fixture.app.mode = Mode::Help;
         fixture.other_side().write_goto(&goto("b", None)).unwrap();
         fixture.sync.tick(&mut fixture.app, Instant::now());
         assert_eq!(fixture.app.cursor.row, 0);

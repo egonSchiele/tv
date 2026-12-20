@@ -83,7 +83,7 @@ gh pr list --json number,title,author | tv agent new --key number --title "Open 
 
 **Input formats:** input can also be JSON Lines (or any JSON values one after another), an object wrapping one array of rows, a single record, CSV, TSV or a Markdown table. The first non-blank line decides how it's read. Each becomes this format, which is what a session stores, so nothing after loading knows what the input was. A file that names no title is titled with its file name. Details are in "Input formats" in `docs/schema.md`.
 
-**Cell values:** strings, numbers, booleans, and null render directly. Nested objects/arrays render as compact JSON in the grid and pretty-printed JSON in the cell detail view.
+**Cell values:** strings, numbers, booleans, and null render directly. Nested objects/arrays render as compact JSON in the grid and pretty-printed JSON in the cell panel.
 
 ## Sessions
 
@@ -138,7 +138,7 @@ One JSON event per line. Appends are small single writes, safe enough for two lo
 
 ### Live updates
 
-The viewer polls the mtimes of `table.json` and `comments.jsonl` every 250ms and reloads on change. On the same tick it applies a `goto.json` (see `tv agent goto`), but only in the grid: in a popup, the record view, an input line or the help overlay, the request waits until the human is back.
+The viewer polls the mtimes of `table.json` and `comments.jsonl` every 250ms and reloads on change. On the same tick it applies a `goto.json` (see `tv agent goto`), but only in the grid, with or without the cell panel: in the record view, an input line, the delete prompt or the help overlay, the request waits until the human is back.
 
 On table reload:
 - Cursor stays on the same row ID and column name; if either is gone, clamp to the nearest valid position.
@@ -194,6 +194,15 @@ An argument to `tv open` is treated as a file if it contains `.` or `/`, and as 
 - Handle terminal resize.
 - Empty table: show "No rows" under the header.
 
+### Cell panel
+
+`Enter` opens a panel with the cursor cell's full text and its comments. It isn't a mode: the grid keeps its keys, so the arrows and `]`/`[` move to other cells while it's open, and the panel follows.
+
+- It opens beside the table, or under it on a screen narrower than 100 columns.
+- The table takes the space it needs, up to half, and the panel the rest. The split doesn't depend on the cursor's cell, so nothing jumps as the cursor moves.
+- `PgUp`/`PgDn` scroll the text. The last line says how much is out of view, like `▲ 18 more · 7 more ▼`. Another cell starts at the top; a reload keeps the place.
+- `Enter`, `Esc` or `q` closes it. The record view covers it.
+
 ### Keys
 
 | Key | Action |
@@ -202,10 +211,10 @@ An argument to `tv open` is treated as a file if it contains `.` or `/`, and as 
 | `PgUp` / `PgDn` | Page up/down |
 | `g` / `G` | First / last row |
 | `0` / `$` | First / last column |
-| `Enter` | Cell detail: full value (wrapped; nested JSON pretty-printed) and the cell's comment thread |
+| `Enter` | Open the cell panel: the cell's full value (wrapped; nested JSON pretty-printed) and its comment threads. See "Cell panel". |
 | `r` | Record view: current row as a vertical field/value list. `j`/`k` move between fields, `n`/`p` next/previous row, `Esc` back |
-| `c` | Comment on current cell (single-line input; `Enter` submits, `Esc` cancels). If the cell already has a thread, adds to it; with several, to the newest. Also works in cell detail. |
-| `d` (in cell detail) | Delete this cell's threads (asks; `y` deletes) |
+| `c` | Comment on current cell (single-line input; `Enter` submits, `Esc` cancels). If the cell already has a thread, adds to it; with several, to the newest. |
+| `d` (with the cell panel open) | Delete this cell's threads (asks; `y` deletes) |
 | `]` / `[` | Jump to next / previous cell with a comment thread, by row and then left to right on screen. Wraps around. |
 | `s` | Save: prompts for a path, defaulting to `./<title-slug>.json` |
 | `?` | Help overlay listing keys |
@@ -290,7 +299,7 @@ Start a thread on a cell, for when the agent wants to point the human at somethi
 Move the human's cursor to a cell. It writes `goto.json` into the session directory, and the viewer applies it on its next tick and deletes the file. The status line says `the agent moved the cursor here`, since a cursor jumping on its own is puzzling.
 
 - Without `--col`, the cursor keeps its column.
-- The viewer applies it only in the grid. In a popup, the record view, an input line or the help overlay, it waits until the human is back, so it never changes what they're reading or typing about.
+- The viewer applies it only in the grid, with or without the cell panel. In the record view, an input line, the delete prompt or the help overlay, it waits until the human is back, so it never changes what they're reading or typing about.
 - With no viewer open, the next viewer to open applies it on its first tick. The agent can point at a cell before the human opens the table.
 - An unknown row or column is an error, and nothing is written.
 
@@ -359,7 +368,7 @@ src/
   skills.rs        # bundled skills (tv skills) and the guide tv agent help prints
   viewer/
     mod.rs         # terminal setup/teardown, event loop (key events + 250ms tick)
-    app.rs         # App state: table, cursor, scroll, mode (Grid/Detail/Record/Command/Comment/ConfirmDelete/Help), highlights, comment threads
+    app.rs         # App state: table, cursor, scroll, mode (Grid/Record/Command/Comment/ConfirmDelete/Help), cell panel, highlights, comment threads
     render.rs      # draw functions; pure, take &App
     layout.rs      # column widths, visible column range given pinned column and terminal width
     sync.rs        # the viewer's file IO: writes view.json and comments, polls table.json and comments.jsonl, applies goto.json
@@ -384,7 +393,7 @@ Each milestone is usable on its own.
 1. **Static viewer.** `tv open file.json`, without sessions yet: render, navigate, widths, truncation, pinned key column, colors, resize.
 2. **Sessions + agent push.** Session dirs, `agent new/push/get/sessions`, `tv open <id>`, `tv ls/rm`, live reload with cursor preservation, parse-error handling.
 3. **Focus.** Viewer writes `view.json`; `agent focus`.
-4. **Comments.** Event log, viewer input and markers, cell detail view, `]`/`[`, delete, `agent comments/reply/comment`.
+4. **Comments.** Event log, viewer input and markers, cell panel, `]`/`[`, delete, `agent comments/reply/comment`.
 5. **Polish.** Save (viewer `s` and `tv save`), open-from-file with comments, record view, change highlighting, help overlay, `tv agent help` guide text.
 
 ## Open questions

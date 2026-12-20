@@ -122,6 +122,16 @@ fn width_within(space: u32) -> u16 {
         .max(1)
 }
 
+/// The width that shows every column whole. The last separator isn't counted:
+/// it can sit on the border.
+pub fn table_width(widths: &[u16]) -> u16 {
+    widths
+        .iter()
+        .map(|&width| column_span(width))
+        .fold(0, u16::saturating_add)
+        .saturating_sub(SEPARATOR_WIDTH)
+}
+
 /// Make `text` exactly `width` display cells: truncate with `…` if it's too
 /// long, then pad on the side `align` says. This is the only place cell text
 /// is sized.
@@ -141,25 +151,71 @@ pub fn fit(text: &str, width: u16, align: Align) -> String {
 
 /// Cut `text` to fit in `width - 1` cells and add `…`. A wide character that
 /// would straddle the limit is dropped whole; `fit` pads the gap.
-///
-/// Measures the whole string as it grows rather than adding up character
-/// widths: they disagree for sequences like `❤️` (U+2764 + U+FE0F), which is 2
-/// cells as a string but 1 + 0 as characters.
 fn truncate(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let budget = width - 1;
-    let mut truncated = String::new();
-    for character in text.chars() {
-        truncated.push(character);
-        if truncated.width() > budget {
-            truncated.pop();
-            break;
-        }
+    format!("{}{ELLIPSIS}", prefix_that_fits(text, width - 1))
+}
+
+/// The longest start of `text` that fits in `width` cells.
+///
+/// Measures the whole string as it grows rather than adding up character
+/// widths: they disagree for sequences like `❤️` (U+2764 + U+FE0F), which is 2
+/// cells as a string but 1 + 0 as characters.
+fn prefix_that_fits(text: &str, width: usize) -> &str {
+    let end = text
+        .char_indices()
+        .map(|(index, character)| index + character.len_utf8())
+        .take_while(|&end| text[..end].width() <= width)
+        .last()
+        .unwrap_or(0);
+    &text[..end]
+}
+
+/// Split `text` into lines at most `width` cells wide: at its own newlines,
+/// then between words, and inside a word only when the word is wider than a
+/// line. Indentation is kept, so pretty-printed JSON stays readable. Never
+/// empty: text without characters is one empty line.
+pub fn wrap(text: &str, width: u16) -> Vec<String> {
+    text.split('\n')
+        .flat_map(|line| wrap_line(line, usize::from(width)))
+        .collect()
+}
+
+fn wrap_line(line: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    // Without trailing spaces, what's left after a break is never blank.
+    let mut rest = line.trim_end_matches(' ');
+    while !rest.is_empty() {
+        let fits = prefix_that_fits(rest, width).len();
+        let end = if fits == rest.len() {
+            fits
+        } else {
+            break_point(rest, fits)
+        };
+        lines.push(rest[..end].trim_end_matches(' ').to_string());
+        rest = rest[end..].trim_start_matches(' ');
     }
-    truncated.push(ELLIPSIS);
-    truncated
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// Where to break `text`, whose first `fits` bytes fit on the line: at the
+/// last space after a word, or else in the middle of the word. At least one
+/// character goes on the line, even one too wide for it, so `wrap_line`
+/// always moves on.
+fn break_point(text: &str, fits: usize) -> usize {
+    let indent = text.len() - text.trim_start_matches(' ').len();
+    let after_a_word = text
+        .char_indices()
+        .take_while(|&(index, _)| index <= fits)
+        .filter(|&(index, character)| character == ' ' && index > indent)
+        .last();
+    let first_character = text.chars().next().map_or(0, char::len_utf8);
+    after_a_word.map_or(fits.max(first_character), |(index, _)| index)
 }
 
 #[cfg(test)]
@@ -250,6 +306,55 @@ mod tests {
         // A variation selector makes ❤️ 2 cells wide, though its characters are 1 + 0.
         assert_eq!(display_width(&fit("❤️❤️❤️❤️", 4, Left)), 4);
         assert_eq!(display_width(&fit("❤️❤️❤️❤️", 5, Left)), 5);
+    }
+
+    #[test]
+    fn wrap_breaks_between_words() {
+        assert_eq!(wrap("one two three", 8), ["one two", "three"]);
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("one two", 7), ["one two"]);
+        assert_eq!(wrap("one   two", 4), ["one", "two"]);
+    }
+
+    #[test]
+    fn wrap_breaks_a_word_only_when_it_is_wider_than_the_line() {
+        assert_eq!(wrap("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(wrap("a bcdefgh", 4), ["a", "bcde", "fgh"]);
+    }
+
+    #[test]
+    fn wrap_keeps_newlines_blank_lines_and_indentation() {
+        assert_eq!(wrap("a\n\nb", 5), ["a", "", "b"]);
+        assert_eq!(wrap("", 5), [""]);
+        assert_eq!(wrap("a  ", 1), ["a"]);
+        assert_eq!(wrap("    ", 2), [""]);
+        assert_eq!(wrap("  \"key\": 12", 9), ["  \"key\":", "12"]);
+        assert_eq!(wrap("    abcdef", 6), ["    ab", "cdef"]);
+    }
+
+    #[test]
+    fn wrap_measures_wide_characters() {
+        assert_eq!(wrap("日本語", 4), ["日本", "語"]);
+        assert_eq!(wrap("日本語", 5), ["日本", "語"]);
+        for line in wrap("❤️❤️❤️ 🦀🦀 日本語のテキスト", 5) {
+            assert!(display_width(&line) <= 5, "{line}");
+        }
+    }
+
+    #[test]
+    fn wrap_always_moves_on() {
+        // Too narrow for any of these characters: one a line.
+        assert_eq!(wrap("日本", 1), ["日", "本"]);
+        assert_eq!(wrap("ab", 0), ["a", "b"]);
+        assert_eq!(wrap(" a b", 0).concat().replace(' ', ""), "ab");
+    }
+
+    #[test]
+    fn table_width_leaves_out_the_last_separator() {
+        assert_eq!(table_width(&[5, 5]), 15);
+        assert_eq!(table_width(&[]), 0);
+        assert_eq!(visible_columns(&[5, 5], None, 0, 15).len(), 2);
+        assert_eq!(visible_columns(&[5, 5], None, 0, 14).len(), 1);
     }
 
     #[test]

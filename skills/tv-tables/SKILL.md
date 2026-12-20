@@ -122,7 +122,7 @@ To move their cursor to a cell:
 tv agent goto k3f9x2 --row 404 --col title
 ```
 
-It moves once they're back in the grid, not while they're reading a popup
+It moves once they're back in the grid, not while they're in another view
 or typing. With no viewer open, the next one opens there.
 
 Row IDs, here and in `comment`, are the key's values as text. Without a key

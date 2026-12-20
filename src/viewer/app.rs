@@ -31,6 +31,16 @@ pub struct Viewport {
     pub height: u16,
 }
 
+/// The panel showing the cursor cell's full text. It's beside the grid, not a
+/// `Mode`: the grid keeps its keys while the panel is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Panel {
+    /// Lines of text scrolled off the top.
+    pub scroll: usize,
+    /// Lines of text it shows, as of the last frame.
+    height: usize,
+}
+
 /// A key as the bindings tables name it.
 #[derive(Debug, Clone, Copy)]
 pub struct Key {
@@ -101,7 +111,7 @@ pub enum Action {
     LastCol,
     Help,
     CommandLine,
-    Detail,
+    Panel,
     Record,
     Comment,
     NextComment,
@@ -149,32 +159,43 @@ pub const RECORD_BINDINGS: &[Binding<RecordAction>] = &[
     },
 ];
 
-/// Keys in the cell popup.
+/// Page keys move the grid, or scroll the panel while it's open.
+const PAGE_DOWN_KEYS: &[Key] = &[Key::plain(KeyCode::PageDown), Key::ctrl('f')];
+const PAGE_UP_KEYS: &[Key] = &[Key::plain(KeyCode::PageUp), Key::ctrl('b')];
+
+/// The cell panel's own keys. While it's open they come before the grid's,
+/// and every other grid key still works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DetailAction {
+pub enum PanelAction {
     Close,
-    Comment,
+    ScrollDown,
+    ScrollUp,
     Delete,
 }
 
-pub const DETAIL_BINDINGS: &[Binding<DetailAction>] = &[
+pub const PANEL_BINDINGS: &[Binding<PanelAction>] = &[
     Binding {
         keys: &[
             Key::plain(KeyCode::Esc),
             Key::plain(KeyCode::Enter),
             Key::char('q'),
         ],
-        action: DetailAction::Close,
+        action: PanelAction::Close,
         help: "close",
     },
     Binding {
-        keys: &[Key::char('c')],
-        action: DetailAction::Comment,
-        help: "comment on this cell",
+        keys: PAGE_DOWN_KEYS,
+        action: PanelAction::ScrollDown,
+        help: "scroll the text down",
+    },
+    Binding {
+        keys: PAGE_UP_KEYS,
+        action: PanelAction::ScrollUp,
+        help: "scroll the text up",
     },
     Binding {
         keys: &[Key::char('d')],
-        action: DetailAction::Delete,
+        action: PanelAction::Delete,
         help: "delete this cell's comments",
     },
 ];
@@ -185,13 +206,11 @@ pub enum Mode {
     Grid,
     Help,
     Command(CommandLine),
-    /// A popup with the cursor cell's full value.
-    Detail,
     /// The cursor's row as a list of fields.
     Record,
     /// Typing a comment on a cell.
     Comment(CommentInput),
-    /// The cell popup, asking whether to delete these threads (their IDs).
+    /// Asking whether to delete these threads (their IDs).
     ConfirmDelete(Vec<String>),
 }
 
@@ -379,12 +398,12 @@ pub const GRID_BINDINGS: &[Binding<Action>] = &[
         help: "move left",
     },
     Binding {
-        keys: &[Key::plain(KeyCode::PageDown), Key::ctrl('f')],
+        keys: PAGE_DOWN_KEYS,
         action: Action::PageDown,
         help: "page down",
     },
     Binding {
-        keys: &[Key::plain(KeyCode::PageUp), Key::ctrl('b')],
+        keys: PAGE_UP_KEYS,
         action: Action::PageUp,
         help: "page up",
     },
@@ -410,8 +429,8 @@ pub const GRID_BINDINGS: &[Binding<Action>] = &[
     },
     Binding {
         keys: &[Key::plain(KeyCode::Enter)],
-        action: Action::Detail,
-        help: "cell detail",
+        action: Action::Panel,
+        help: "open the cell panel",
     },
     Binding {
         keys: &[Key::char('r')],
@@ -475,6 +494,8 @@ pub struct App {
     viewport: Viewport,   // set only through set_viewport
     pub theme: Theme,
     pub mode: Mode,
+    /// The cell panel, while it's open.
+    pub panel: Option<Panel>,
     pub message: Option<Message>,
     /// Why the last reload of `table.json` failed, until one succeeds. The
     /// status line shows it whenever no message is up.
@@ -516,6 +537,7 @@ impl App {
             viewport: Viewport::default(),
             theme: Theme::color(),
             mode: Mode::Grid,
+            panel: None,
             message: None,
             reload_error: None,
             highlight: None,
@@ -540,6 +562,7 @@ impl App {
     pub fn set_table(&mut self, table: Table, now: Instant) {
         let cursor = diff::same_cell(&self.table, self.cursor, &table);
         let changed = diff::changed_cells(&self.table, &table);
+        let (cell, panel) = ((self.row_id(), self.column_name()), self.panel);
         self.widths = layout::column_widths(&table);
         self.table = table;
         self.highlight = Some(Highlight {
@@ -549,15 +572,19 @@ impl App {
         self.reload_error = None;
         self.refold();
         self.move_to(cursor.row, cursor.col); // clamps and scrolls into view
-        // Detail, Record and ConfirmDelete need a cell under the cursor, the
-        // same check `open_cell_view` makes before opening them. Comment
-        // knows its own cell.
-        let needs_cell = matches!(
-            self.mode,
-            Mode::Detail | Mode::Record | Mode::ConfirmDelete(_)
-        );
-        if needs_cell && !self.has_cell() {
-            self.mode = Mode::Grid;
+        // Rows added above move the cursor's index but not its cell, so the
+        // panel stays where the human was reading.
+        if (self.row_id(), self.column_name()) == cell {
+            self.panel = panel;
+        }
+        // The panel, Record and ConfirmDelete need a cell under the cursor,
+        // which `cell_or_message` checks before opening them. Comment knows
+        // its own cell.
+        if !self.has_cell() {
+            self.panel = None;
+            if matches!(self.mode, Mode::Record | Mode::ConfirmDelete(_)) {
+                self.mode = Mode::Grid;
+            }
         }
     }
 
@@ -585,7 +612,7 @@ impl App {
         })
     }
 
-    /// The cursor cell's threads, in log order, for the cell popup.
+    /// The cursor cell's threads, in log order, for the cell panel.
     pub fn cell_threads(&self) -> Vec<&Thread> {
         self.thread_cells
             .get(&self.cursor)
@@ -618,9 +645,10 @@ impl App {
         }
     }
 
-    /// Whether `tv agent goto` may move the cursor now: only in the grid. In
-    /// a popup, the record view, an input line or the help overlay, moving it
-    /// would change what the human is reading or typing about.
+    /// Whether `tv agent goto` may move the cursor now: only in the grid,
+    /// with or without the cell panel. In the record view, an input line, the
+    /// delete prompt or the help overlay, moving it would change what the
+    /// human is reading or typing about.
     pub fn ready_for_goto(&self) -> bool {
         self.mode == Mode::Grid
     }
@@ -657,7 +685,7 @@ impl App {
     }
 
     /// Whether there's a cell under the cursor: the table has at least one
-    /// row and one column. Detail and Record modes need one; `draw_detail`
+    /// row and one column. The panel and Record mode need one; `draw_panel`
     /// indexes the cursor's column.
     pub fn has_cell(&self) -> bool {
         !self.table.rows.is_empty() && !self.table.columns.is_empty()
@@ -679,6 +707,27 @@ impl App {
     pub fn set_viewport(&mut self, width: u16, height: u16) {
         self.viewport = Viewport { width, height };
         self.scroll_into_view();
+    }
+
+    /// The panel, if it's on screen: the record view covers it.
+    pub fn shown_panel(&self) -> Option<Panel> {
+        self.panel.filter(|_| self.mode != Mode::Record)
+    }
+
+    /// Record how many lines the panel shows and how many its text has, so it
+    /// can't scroll past the end. Called before every draw, like
+    /// `set_viewport`.
+    pub fn set_panel_size(&mut self, height: usize, text_lines: usize) {
+        if let Some(panel) = &mut self.panel {
+            panel.height = height;
+            panel.scroll = panel.scroll.min(text_lines.saturating_sub(height));
+        }
+    }
+
+    /// The width that shows every column whole, for splitting the screen
+    /// between the grid and the panel.
+    pub fn table_width(&self) -> u16 {
+        layout::table_width(&self.widths)
     }
 
     /// The grid's columns for the current scroll and viewport. Render draws
@@ -717,7 +766,10 @@ impl App {
         }
         match &mut self.mode {
             Mode::Grid => {
-                if let Some(action) = lookup(GRID_BINDINGS, &key) {
+                let in_panel = self.panel.and_then(|_| lookup(PANEL_BINDINGS, &key));
+                if let Some(action) = in_panel {
+                    self.perform_in_panel(action);
+                } else if let Some(action) = lookup(GRID_BINDINGS, &key) {
                     self.perform(action);
                 }
             }
@@ -743,18 +795,13 @@ impl App {
                 }
                 _ => input.line.edit(&key),
             },
-            Mode::Detail => {
-                if let Some(action) = lookup(DETAIL_BINDINGS, &key) {
-                    self.perform_in_detail(action);
-                }
-            }
             // Only `y` deletes; any other key keeps the threads.
             Mode::ConfirmDelete(ids) => {
                 if Key::char('y').matches(&key) {
                     let deletes = std::mem::take(ids).into_iter().map(Event::delete);
                     self.pending.extend(deletes);
                 }
-                self.mode = Mode::Detail;
+                self.mode = Mode::Grid;
             }
             Mode::Record => {
                 if let Some(action) = lookup(RECORD_BINDINGS, &key) {
@@ -781,11 +828,12 @@ impl App {
         }
     }
 
-    fn perform_in_detail(&mut self, action: DetailAction) {
+    fn perform_in_panel(&mut self, action: PanelAction) {
         match action {
-            DetailAction::Close => self.mode = Mode::Grid,
-            DetailAction::Comment => self.open_comment(),
-            DetailAction::Delete => {
+            PanelAction::Close => self.panel = None,
+            PanelAction::ScrollDown => self.scroll_panel(usize::saturating_add),
+            PanelAction::ScrollUp => self.scroll_panel(usize::saturating_sub),
+            PanelAction::Delete => {
                 let ids: Vec<String> = self
                     .cell_threads()
                     .iter()
@@ -800,13 +848,20 @@ impl App {
         }
     }
 
-    /// Open a view of the cursor's cell or row, if there is one.
-    fn open_cell_view(&mut self, mode: Mode) {
-        if self.has_cell() {
-            self.mode = mode;
-        } else {
+    /// Scroll the panel's text by a page. `set_panel_size` stops it at the
+    /// end before the next draw.
+    fn scroll_panel(&mut self, step: fn(usize, usize) -> usize) {
+        if let Some(panel) = &mut self.panel {
+            panel.scroll = step(panel.scroll, panel.height.max(1));
+        }
+    }
+
+    /// Whether there's a cell to open. If not, the status line says why.
+    fn cell_or_message(&mut self) -> bool {
+        if !self.has_cell() {
             self.set_message(self.no_cell_message().to_string());
         }
+        self.has_cell()
     }
 
     /// Why there's no cell to open or comment on.
@@ -1011,8 +1066,16 @@ impl App {
             Action::LastCol => self.move_to_position(row, usize::MAX),
             Action::Help => self.mode = Mode::Help,
             Action::CommandLine => self.mode = Mode::Command(CommandLine::default()),
-            Action::Detail => self.open_cell_view(Mode::Detail),
-            Action::Record => self.open_cell_view(Mode::Record),
+            Action::Panel => {
+                if self.cell_or_message() {
+                    self.panel = Some(Panel::default());
+                }
+            }
+            Action::Record => {
+                if self.cell_or_message() {
+                    self.mode = Mode::Record;
+                }
+            }
             Action::Comment => self.open_comment(),
             Action::NextComment => self.jump_to_comment(true),
             Action::PreviousComment => self.jump_to_comment(false),
@@ -1025,12 +1088,19 @@ impl App {
         }
     }
 
-    /// Put the cursor at (`row`, `col`), clamped to the table, and scroll to it.
+    /// Put the cursor at (`row`, `col`), clamped to the table, and scroll to
+    /// it. The panel shows another cell then, from its top.
     fn move_to(&mut self, row: usize, col: usize) {
-        self.cursor = Cursor {
+        let cursor = Cursor {
             row: row.min(self.table.rows.len().saturating_sub(1)),
             col: col.min(self.table.columns.len().saturating_sub(1)),
         };
+        if cursor != self.cursor
+            && let Some(panel) = &mut self.panel
+        {
+            panel.scroll = 0;
+        }
+        self.cursor = cursor;
         self.scroll_into_view();
     }
 
@@ -1471,17 +1541,102 @@ mod tests {
     }
 
     #[test]
-    fn enter_opens_cell_detail_and_esc_enter_or_q_close_it() {
+    fn enter_opens_the_panel_and_esc_enter_or_q_close_it() {
         for close in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char('q')] {
             let mut app = grid_app(None);
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-            assert_eq!(app.mode, Mode::Detail);
-            press_char(&mut app, 'j'); // ignored in the popup
+            assert!(app.panel.is_some());
             press(&mut app, close, KeyModifiers::NONE);
-            assert_eq!(app.mode, Mode::Grid);
+            assert_eq!(app.panel, None);
             assert!(!app.should_quit);
-            assert_eq!(app.cursor, Cursor::default());
         }
+    }
+
+    #[test]
+    fn the_grid_keys_move_between_cells_with_the_panel_open() {
+        let mut app = grid_app(None);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        press_char(&mut app, 'j');
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+        assert_eq!(app.cursor, Cursor { row: 2, col: 1 });
+        press_char(&mut app, 'G');
+        press_char(&mut app, '$');
+        assert_eq!(app.cursor, Cursor { row: 49, col: 9 });
+        assert!(app.panel.is_some());
+    }
+
+    fn panel_scroll(app: &App) -> Option<usize> {
+        app.panel.map(|panel| panel.scroll)
+    }
+
+    #[test]
+    fn page_keys_scroll_the_panel_and_stop_at_both_ends() {
+        let mut app = grid_app(None);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        // What the event loop does before each draw.
+        let frame = |app: &mut App| app.set_panel_size(10, 25);
+        frame(&mut app);
+        press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+        frame(&mut app);
+        assert_eq!(panel_scroll(&app), Some(10));
+        press(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        frame(&mut app);
+        assert_eq!(panel_scroll(&app), Some(15), "the last page is full");
+        press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+        press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+        assert_eq!(panel_scroll(&app), Some(0));
+        assert_eq!(app.cursor, Cursor::default(), "the grid didn't page");
+    }
+
+    #[test]
+    fn another_cell_starts_at_the_top_of_the_panel() {
+        let mut app = grid_app(None);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        app.panel = Some(Panel {
+            scroll: 7,
+            height: 10,
+        });
+        press_char(&mut app, 'k'); // already on the first row
+        assert_eq!(panel_scroll(&app), Some(7));
+        press_char(&mut app, 'j');
+        assert_eq!(panel_scroll(&app), Some(0));
+    }
+
+    #[test]
+    fn a_reload_keeps_the_panels_place_only_on_the_same_cell() {
+        let reload = |rows: &str| {
+            let mut app = grid_app(Some("c0"));
+            app.move_to(3, 2);
+            app.panel = Some(Panel {
+                scroll: 7,
+                height: 10,
+            });
+            let table = format!(r#"{{"key": "c0", "rows": [{rows}]}}"#);
+            app.set_table(Table::parse(&table).unwrap(), Instant::now());
+            panel_scroll(&app)
+        };
+        // Row r3c0 moves from index 3 to 1.
+        let moved = r#"{"c0": "new", "c2": "x"}, {"c0": "r3c0", "c2": "y"}"#;
+        assert_eq!(reload(moved), Some(7));
+        let gone = r#"{"c0": "new", "c2": "x"}"#;
+        assert_eq!(reload(gone), Some(0));
+    }
+
+    #[test]
+    fn the_panel_is_still_open_after_the_record_view_help_and_a_comment() {
+        let mut app = prs_app();
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        press_char(&mut app, 'r');
+        assert_eq!(app.shown_panel(), None, "the record view covers it");
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.shown_panel().is_some());
+        press_char(&mut app, '?');
+        press_char(&mut app, 'x');
+        assert!(app.shown_panel().is_some());
+        press_char(&mut app, 'c');
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.shown_panel().is_some());
     }
 
     #[test]
@@ -1523,7 +1678,7 @@ mod tests {
         let mut app =
             App::new(Table::parse(r#"{"columns": [{"name": "a"}], "rows": []}"#).unwrap());
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(app.mode, Mode::Grid);
+        assert_eq!(app.panel, None);
         assert_eq!(message(&app), Some("no rows"));
 
         let mut app = App::new(Table::parse("[{}]").unwrap());
@@ -1554,8 +1709,8 @@ mod tests {
     }
 
     #[test]
-    fn every_detail_binding_has_help_text() {
-        for binding in DETAIL_BINDINGS {
+    fn every_panel_binding_has_help_text() {
+        for binding in PANEL_BINDINGS {
             assert_ne!(binding.help, "");
             assert_ne!(binding.keys.len(), 0);
         }
@@ -1781,15 +1936,15 @@ mod tests {
         for key in [KeyCode::Enter, KeyCode::Char('r')] {
             let mut app = grid_app(None);
             press(&mut app, key, KeyModifiers::NONE);
-            assert_ne!(app.mode, Mode::Grid);
+            assert!(app.panel.is_some() || app.mode == Mode::Record);
             app.set_table(empty(), Instant::now());
-            assert_eq!(app.mode, Mode::Grid);
+            assert_eq!((app.panel, &app.mode), (None, &Mode::Grid));
         }
 
         let mut app = grid_app(None);
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         app.set_table(grid_table(3, 3, None), Instant::now());
-        assert_eq!(app.mode, Mode::Detail);
+        assert!(app.panel.is_some());
     }
 
     #[test]
@@ -1972,17 +2127,17 @@ mod tests {
     }
 
     #[test]
-    fn c_in_the_cell_popup_comments_too() {
+    fn c_with_the_panel_open_comments_and_comes_back_to_it() {
         let mut app = prs_app();
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(app.mode, Mode::Detail);
         comment(&mut app, "hi");
         assert_eq!(app.mode, Mode::Grid);
+        assert!(app.panel.is_some());
         assert_eq!(pending_add(&mut app).row_id.as_deref(), Some("409"));
     }
 
     #[test]
-    fn d_in_the_cell_popup_asks_then_deletes_every_thread_on_the_cell() {
+    fn d_in_the_panel_asks_then_deletes_every_thread_on_the_cell() {
         let mut app = prs_app();
         app.set_events(log(&[
             comment_on("c1", "user", "409", "number"),
@@ -1994,12 +2149,14 @@ mod tests {
         let ids = vec!["c1".to_string(), "c2".to_string()];
         assert_eq!(app.mode, Mode::ConfirmDelete(ids.clone()));
         press_char(&mut app, 'n');
-        assert_eq!(app.mode, Mode::Detail);
+        assert_eq!(app.mode, Mode::Grid);
+        assert!(app.panel.is_some());
         assert_eq!(app.take_pending(), []);
 
         press_char(&mut app, 'd');
         press_char(&mut app, 'y');
-        assert_eq!(app.mode, Mode::Detail);
+        assert_eq!(app.mode, Mode::Grid);
+        assert!(app.panel.is_some());
         let deleted: Vec<String> = app
             .take_pending()
             .iter()
@@ -2016,7 +2173,7 @@ mod tests {
         let mut app = prs_app();
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         press_char(&mut app, 'd');
-        assert_eq!(app.mode, Mode::Detail);
+        assert_eq!(app.mode, Mode::Grid);
         assert_eq!(message(&app), Some("no comments on this cell"));
     }
 
@@ -2092,9 +2249,10 @@ mod tests {
     fn ready_for_goto_only_in_the_grid() {
         let mut app = prs_app();
         assert!(app.ready_for_goto());
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.ready_for_goto(), "with the panel open");
         for mode in [
             Mode::Help,
-            Mode::Detail,
             Mode::Record,
             Mode::Command(CommandLine::default()),
             Mode::ConfirmDelete(vec!["c1".to_string()]),

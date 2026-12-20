@@ -1,0 +1,25 @@
+"┌ Open pull requests ───────────────────────────────────────┬────────────────────────────────────────────────── k3f9x2 ┐"
+"│ number │ title                                            │ title · number 404                                       │"
+"│    409 │ Fix login redirect                               │ Bump serde to 1.0.229                                    │"
+"│    404 │ Bump serde to 1.0.229                           ▸│                                                          │"
+"│    403 │ Add retry with exponential backoff to the webho… │ Comments  ·  c reply  ·  d delete                        │"
+"│    402 │ Docs: typo in README                             │ user  Why is this still open?                            │"
+"│    397 │ Refactor session store to use atomic rename ins… │                                                          │"
+"│    393 │ Remove dead feature flag                         │                                                          │"
+"│    392 │ Speed up CSV export for large tables by streami… │                                                          │"
+"│    388 │ Handle empty response from billing API           │                                                          │"
+"│    385 │ Add dark mode toggle                             │                                                          │"
+"├───────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────┤"
+"│ row 2/40  col 2/9  ·  1 awaiting reply  ·  1 orphaned  ·  PgDn scroll  Esc close                                     │"
+"└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘"
+--- styles
+row 1: 1..9 BOLD, 10..60 BOLD, 62..118 BOLD
+row 2: 10..60 fg=Indexed(252) bg=Indexed(236)
+row 3: 1..10 fg=Indexed(252) bg=Indexed(236), 10..59 BOLD | REVERSED, 59..60 fg=Yellow BOLD | REVERSED
+row 4: 10..60 fg=Indexed(252) bg=Indexed(236), 62..70 BOLD
+row 5: 10..60 fg=Indexed(252) bg=Indexed(236), 62..66 BOLD
+row 6: 10..60 fg=Indexed(252) bg=Indexed(236)
+row 7: 10..60 fg=Indexed(252) bg=Indexed(236)
+row 8: 10..60 fg=Indexed(252) bg=Indexed(236)
+row 9: 10..60 fg=Indexed(252) bg=Indexed(236)
+row 10: 10..60 fg=Indexed(252) bg=Indexed(236)
