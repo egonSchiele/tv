@@ -735,10 +735,15 @@ impl App {
     /// The grid's columns for the current scroll and viewport. Render draws
     /// these and `scroll_into_view` checks them, so both agree on what's shown.
     pub fn visible_columns(&self) -> Vec<VisibleColumn> {
+        self.visible_columns_from(self.first_col)
+    }
+
+    /// The grid's columns if it were scrolled to `first_col`.
+    fn visible_columns_from(&self, first_col: usize) -> Vec<VisibleColumn> {
         layout::visible_columns(
             &layout::widen(&self.widths, self.viewport.width),
             self.table.key_column_index(),
-            self.first_col,
+            first_col,
             self.viewport.width,
         )
     }
@@ -1148,6 +1153,17 @@ impl App {
         // screen.
         if self.first_col >= self.table.columns.len() {
             self.first_col = 0;
+        }
+        // Don't leave empty space after the last column either, e.g. when the
+        // panel closes: scroll back for as long as the last one still shows.
+        let last = self.column_order().last().copied();
+        while self.first_col > 0
+            && self
+                .visible_columns_from(self.first_col - 1)
+                .iter()
+                .any(|column| Some(column.index) == last)
+        {
+            self.first_col -= 1;
         }
         if Some(col) == self.table.key_column_index() {
             return; // the pinned column is always on screen
@@ -1607,6 +1623,21 @@ mod tests {
 
         let app = App::new(Table::parse("[{}]").unwrap());
         assert_eq!(app.hidden_columns(), (0, 0));
+    }
+
+    #[test]
+    fn columns_scroll_back_into_spare_room() {
+        for key in [None, Some("c0"), Some("c3")] {
+            let mut app = grid_app(key);
+            press_char(&mut app, '$');
+            assert_eq!(app.hidden_columns(), (3, 0), "{key:?}");
+            // Room for one more column, then for all of them.
+            app.set_viewport(68, 10);
+            assert_eq!(app.hidden_columns(), (2, 0), "{key:?}");
+            app.set_viewport(200, 10);
+            assert_eq!(app.hidden_columns(), (0, 0), "{key:?}");
+            assert_eq!(app.cursor.col, 9, "{key:?}");
+        }
     }
 
     fn panel_scroll(app: &App) -> Option<usize> {
