@@ -5,7 +5,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::table::{Table, cell_text};
 
-/// Max column width when the table doesn't set `columns[].width`.
+/// Column width cap when the table doesn't set `columns[].width`. `widen`
+/// goes past it when the screen has room.
 pub const DEFAULT_WIDTH_CAP: u16 = 40;
 /// Spaces on each side of a cell's text.
 pub const CELL_PADDING: u16 = 1;
@@ -26,9 +27,19 @@ pub fn display_width(text: &str) -> u16 {
     u16::try_from(text.width()).unwrap_or(u16::MAX)
 }
 
-/// Width of every column: `min(cap, max(header, widest cell))`, at least 1 so
-/// a truncated cell still has room for `…`.
-pub fn column_widths(table: &Table) -> Vec<u16> {
+/// How wide a column is drawn, depending on the space there is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColumnWidth {
+    /// `min(cap, full)`, at least 1 so a truncated cell still has room for `…`.
+    pub normal: u16,
+    /// The most it's useful to widen it to: its header or widest cell, or the
+    /// `width` the table sets, which is always the limit.
+    pub full: u16,
+}
+
+/// The widths of every column. This reads every cell, so `App` does it once
+/// per table, not per frame.
+pub fn column_widths(table: &Table) -> Vec<ColumnWidth> {
     table
         .columns
         .iter()
@@ -39,13 +50,38 @@ pub fn column_widths(table: &Table) -> Vec<u16> {
                 .map(|row| display_width(&cell_text(row.get(&column.name))))
                 .max()
                 .unwrap_or(0);
-            let cap = column.width.unwrap_or(DEFAULT_WIDTH_CAP);
-            widest_cell
-                .max(display_width(&column.display_name()))
-                .min(cap)
-                .max(1)
+            let content = widest_cell.max(display_width(&column.display_name()));
+            let capped = |cap: u16| content.min(cap).max(1);
+            ColumnWidth {
+                normal: capped(column.width.unwrap_or(DEFAULT_WIDTH_CAP)),
+                full: capped(column.width.unwrap_or(u16::MAX)),
+            }
         })
         .collect()
+}
+
+/// The widths to draw at in `total_width`. When every column fits with room to
+/// spare, the cut-off ones share it evenly until none is cut off or the room
+/// is used up. Otherwise these are the normal widths.
+pub fn widen(columns: &[ColumnWidth], total_width: u16) -> Vec<u16> {
+    let mut widths: Vec<u16> = columns.iter().map(|column| column.normal).collect();
+    let mut spare = total_width.saturating_sub(table_width(&widths));
+    while spare > 0 {
+        let cut_off: Vec<usize> = (0..columns.len())
+            .filter(|&index| widths[index] < columns[index].full)
+            .collect();
+        if cut_off.is_empty() {
+            break;
+        }
+        let count = u16::try_from(cut_off.len()).unwrap_or(u16::MAX);
+        let each = (spare / count).max(1);
+        for index in cut_off {
+            let more = each.min(spare).min(columns[index].full - widths[index]);
+            widths[index] += more;
+            spare -= more;
+        }
+    }
+    widths
 }
 
 /// Screen width one column takes: padding on both sides plus the separator.
@@ -122,6 +158,16 @@ fn width_within(space: u32) -> u16 {
         .max(1)
 }
 
+/// The width that shows every column whole. The last separator isn't counted:
+/// it can sit on the border.
+pub fn table_width(widths: &[u16]) -> u16 {
+    widths
+        .iter()
+        .map(|&width| column_span(width))
+        .fold(0, u16::saturating_add)
+        .saturating_sub(SEPARATOR_WIDTH)
+}
+
 /// Make `text` exactly `width` display cells: truncate with `…` if it's too
 /// long, then pad on the side `align` says. This is the only place cell text
 /// is sized.
@@ -141,25 +187,71 @@ pub fn fit(text: &str, width: u16, align: Align) -> String {
 
 /// Cut `text` to fit in `width - 1` cells and add `…`. A wide character that
 /// would straddle the limit is dropped whole; `fit` pads the gap.
-///
-/// Measures the whole string as it grows rather than adding up character
-/// widths: they disagree for sequences like `❤️` (U+2764 + U+FE0F), which is 2
-/// cells as a string but 1 + 0 as characters.
 fn truncate(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let budget = width - 1;
-    let mut truncated = String::new();
-    for character in text.chars() {
-        truncated.push(character);
-        if truncated.width() > budget {
-            truncated.pop();
-            break;
-        }
+    format!("{}{ELLIPSIS}", prefix_that_fits(text, width - 1))
+}
+
+/// The longest start of `text` that fits in `width` cells.
+///
+/// Measures the whole string as it grows rather than adding up character
+/// widths: they disagree for sequences like `❤️` (U+2764 + U+FE0F), which is 2
+/// cells as a string but 1 + 0 as characters.
+fn prefix_that_fits(text: &str, width: usize) -> &str {
+    let end = text
+        .char_indices()
+        .map(|(index, character)| index + character.len_utf8())
+        .take_while(|&end| text[..end].width() <= width)
+        .last()
+        .unwrap_or(0);
+    &text[..end]
+}
+
+/// Split `text` into lines at most `width` cells wide: at its own newlines,
+/// then between words, and inside a word only when the word is wider than a
+/// line. Indentation is kept, so pretty-printed JSON stays readable. Never
+/// empty: text without characters is one empty line.
+pub fn wrap(text: &str, width: u16) -> Vec<String> {
+    text.split('\n')
+        .flat_map(|line| wrap_line(line, usize::from(width)))
+        .collect()
+}
+
+fn wrap_line(line: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    // Without trailing spaces, what's left after a break is never blank.
+    let mut rest = line.trim_end_matches(' ');
+    while !rest.is_empty() {
+        let fits = prefix_that_fits(rest, width).len();
+        let end = if fits == rest.len() {
+            fits
+        } else {
+            break_point(rest, fits)
+        };
+        lines.push(rest[..end].trim_end_matches(' ').to_string());
+        rest = rest[end..].trim_start_matches(' ');
     }
-    truncated.push(ELLIPSIS);
-    truncated
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// Where to break `text`, whose first `fits` bytes fit on the line: at the
+/// last space after a word, or else in the middle of the word. At least one
+/// character goes on the line, even one too wide for it, so `wrap_line`
+/// always moves on.
+fn break_point(text: &str, fits: usize) -> usize {
+    let indent = text.len() - text.trim_start_matches(' ').len();
+    let after_a_word = text
+        .char_indices()
+        .take_while(|&(index, _)| index <= fits)
+        .filter(|&(index, character)| character == ' ' && index > indent)
+        .last();
+    let first_character = text.chars().next().map_or(0, char::len_utf8);
+    after_a_word.map_or(fits.max(first_character), |(index, _)| index)
 }
 
 #[cfg(test)]
@@ -167,8 +259,60 @@ mod tests {
     use super::*;
     use Align::{Left, Right};
 
+    /// The normal widths.
     fn widths_of(json: &str) -> Vec<u16> {
-        column_widths(&Table::parse(json).unwrap())
+        widen(&column_widths(&Table::parse(json).unwrap()), 0)
+    }
+
+    /// Column widths from `(normal, full)` pairs.
+    fn column_width_pairs(pairs: &[(u16, u16)]) -> Vec<ColumnWidth> {
+        pairs
+            .iter()
+            .map(|&(normal, full)| ColumnWidth { normal, full })
+            .collect()
+    }
+
+    #[test]
+    fn a_width_the_table_sets_is_the_limit_even_with_room() {
+        let long = "x".repeat(100);
+        let table = Table::parse(&format!(
+            r#"{{"columns": [{{"name": "a", "width": 10}}, {{"name": "b"}}], "rows": [{{"a": "{long}", "b": "{long}"}}]}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            column_widths(&table),
+            column_width_pairs(&[(10, 10), (DEFAULT_WIDTH_CAP, 100)])
+        );
+    }
+
+    #[test]
+    fn widen_shares_spare_room_between_cut_off_columns() {
+        let columns = column_width_pairs(&[(5, 5), (40, 100), (40, 100)]);
+        // Spans 8 + 43 + 43, less the last separator: 93.
+        assert_eq!(widen(&columns, 93), [5, 40, 40]);
+        assert_eq!(widen(&columns, 94), [5, 41, 40]);
+        assert_eq!(widen(&columns, 113), [5, 50, 50]);
+        assert_eq!(widen(&columns, 500), [5, 100, 100]);
+        // What one column doesn't need goes to the other.
+        let uneven = column_width_pairs(&[(40, 45), (40, 100)]);
+        assert_eq!(widen(&uneven, 85 + 30), [45, 65]);
+    }
+
+    #[test]
+    fn widen_leaves_a_table_that_doesnt_fit_alone() {
+        let columns = column_width_pairs(&[(40, 100), (40, 100)]);
+        assert_eq!(widen(&columns, 60), [40, 40]);
+        assert_eq!(widen(&[], 60), Vec::<u16>::new());
+    }
+
+    #[test]
+    fn widened_columns_all_fit() {
+        let columns = column_width_pairs(&[(3, 3), (40, 71), (40, 900), (12, 12)]);
+        for total in 107..400 {
+            let widths = widen(&columns, total);
+            assert!(table_width(&widths) <= total, "{total}: {widths:?}");
+            assert_eq!(visible_columns(&widths, None, 0, total).len(), 4);
+        }
     }
 
     #[test]
@@ -250,6 +394,55 @@ mod tests {
         // A variation selector makes ❤️ 2 cells wide, though its characters are 1 + 0.
         assert_eq!(display_width(&fit("❤️❤️❤️❤️", 4, Left)), 4);
         assert_eq!(display_width(&fit("❤️❤️❤️❤️", 5, Left)), 5);
+    }
+
+    #[test]
+    fn wrap_breaks_between_words() {
+        assert_eq!(wrap("one two three", 8), ["one two", "three"]);
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("one two", 7), ["one two"]);
+        assert_eq!(wrap("one   two", 4), ["one", "two"]);
+    }
+
+    #[test]
+    fn wrap_breaks_a_word_only_when_it_is_wider_than_the_line() {
+        assert_eq!(wrap("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(wrap("a bcdefgh", 4), ["a", "bcde", "fgh"]);
+    }
+
+    #[test]
+    fn wrap_keeps_newlines_blank_lines_and_indentation() {
+        assert_eq!(wrap("a\n\nb", 5), ["a", "", "b"]);
+        assert_eq!(wrap("", 5), [""]);
+        assert_eq!(wrap("a  ", 1), ["a"]);
+        assert_eq!(wrap("    ", 2), [""]);
+        assert_eq!(wrap("  \"key\": 12", 9), ["  \"key\":", "12"]);
+        assert_eq!(wrap("    abcdef", 6), ["    ab", "cdef"]);
+    }
+
+    #[test]
+    fn wrap_measures_wide_characters() {
+        assert_eq!(wrap("日本語", 4), ["日本", "語"]);
+        assert_eq!(wrap("日本語", 5), ["日本", "語"]);
+        for line in wrap("❤️❤️❤️ 🦀🦀 日本語のテキスト", 5) {
+            assert!(display_width(&line) <= 5, "{line}");
+        }
+    }
+
+    #[test]
+    fn wrap_always_moves_on() {
+        // Too narrow for any of these characters: one a line.
+        assert_eq!(wrap("日本", 1), ["日", "本"]);
+        assert_eq!(wrap("ab", 0), ["a", "b"]);
+        assert_eq!(wrap(" a b", 0).concat().replace(' ', ""), "ab");
+    }
+
+    #[test]
+    fn table_width_leaves_out_the_last_separator() {
+        assert_eq!(table_width(&[5, 5]), 15);
+        assert_eq!(table_width(&[]), 0);
+        assert_eq!(visible_columns(&[5, 5], None, 0, 15).len(), 2);
+        assert_eq!(visible_columns(&[5, 5], None, 0, 14).len(), 1);
     }
 
     #[test]

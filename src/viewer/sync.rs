@@ -267,7 +267,9 @@ mod tests {
     use crate::session::{Goto, Sessions};
     use crate::table::Table;
     use crate::viewer::app::{Cursor, Mode};
+    use crate::viewer::prepare_frame;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::layout::Rect;
     use std::fs::{self, File};
     use std::path::PathBuf;
 
@@ -731,6 +733,27 @@ mod tests {
     }
 
     #[test]
+    fn the_frame_that_reloads_the_table_is_measured_from_the_new_one() {
+        let note = |text: &str| {
+            let json = serde_json::json!([{"note": text}]);
+            Table::parse(&json.to_string()).unwrap()
+        };
+        let screen = Rect::new(0, 0, 120, 24);
+        let mut fixture = start(note(&"line\n".repeat(40)));
+        for code in [KeyCode::Enter, KeyCode::PageDown] {
+            fixture
+                .app
+                .handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+            prepare_frame(&mut fixture.app, &mut fixture.sync, screen, Instant::now());
+        }
+        assert!(fixture.app.panel.unwrap().scroll > 0);
+
+        fixture.other_side().write_table(&note("short")).unwrap();
+        prepare_frame(&mut fixture.app, &mut fixture.sync, screen, Instant::now());
+        assert_eq!(fixture.app.panel.unwrap().scroll, 0);
+    }
+
+    #[test]
     fn a_goto_moves_the_cursor_on_the_next_tick() {
         let mut fixture = start(table());
         fixture
@@ -746,7 +769,7 @@ mod tests {
     #[test]
     fn a_goto_waits_until_the_grid() {
         let mut fixture = start(table());
-        fixture.app.mode = Mode::Detail;
+        fixture.app.mode = Mode::Help;
         fixture.other_side().write_goto(&goto("b", None)).unwrap();
         fixture.sync.tick(&mut fixture.app, Instant::now());
         assert_eq!(fixture.app.cursor.row, 0);

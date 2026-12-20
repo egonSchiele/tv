@@ -1,0 +1,35 @@
+"┌ Open pull requests ────────────────────────────────────────────────┐"
+"│ number │ title                                              │      │"
+"│    409 │ Fix login redirect                                 │      │"
+"│    404 │ Bump serde to 1.0.229                             ▸│      │"
+"│    403 │ Add retry with exponential backoff to the webhook… │      │"
+"│    402 │ Docs: typo in README                               │      │"
+"│    397 │ Refactor session store to use atomic rename inste… │      │"
+"│    393 │ Remove dead feature flag                           │      │"
+"│    392 │ Speed up CSV export for large tables by streaming… │      │"
+"├────────────────────────────────────────────────────────────────────┤"
+"│ title · number 404                                                 │"
+"│ Bump serde to 1.0.229                                              │"
+"│                                                                    │"
+"│ Comments  ·  c reply  ·  d delete                                  │"
+"│ user  Why is this still open?                                      │"
+"│ agent  Waiting on CI.                                              │"
+"│ 1 more ▼                                                           │"
+"├───────────────────────────────────────────────────────── 7 more ▶ ─┤"
+"│ row 2/40  col 2/9  ·  PgDn scroll  Esc close                       │"
+"└────────────────────────────────────────────────────────────────────┘"
+--- styles
+row 1: 1..9 BOLD, 10..62 BOLD
+row 2: 10..62 fg=Indexed(252) bg=Indexed(236)
+row 3: 1..10 fg=Indexed(252) bg=Indexed(236), 10..61 BOLD | REVERSED, 61..62 fg=Green BOLD | REVERSED, 62..63 fg=Indexed(252) bg=Indexed(236)
+row 4: 10..62 fg=Indexed(252) bg=Indexed(236)
+row 5: 10..62 fg=Indexed(252) bg=Indexed(236)
+row 6: 10..62 fg=Indexed(252) bg=Indexed(236)
+row 7: 10..62 fg=Indexed(252) bg=Indexed(236)
+row 8: 10..62 fg=Indexed(252) bg=Indexed(236)
+row 10: 2..68 BOLD
+row 13: 2..10 BOLD
+row 14: 2..6 BOLD
+row 15: 2..7 BOLD
+row 16: 2..68 BOLD
+row 17: 58..68 BOLD

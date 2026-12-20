@@ -1,42 +1,65 @@
 //! Drawing. Pure: takes `&App` and draws a frame, never changes state.
 
-use std::iter;
-
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
-use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use serde_json::Value;
 
 use super::app::{
-    App, Binding, ColonCommand, CommandLine, DETAIL_BINDINGS, GRID_BINDINGS, Marker, Mode,
+    App, Binding, ColonCommand, CommandLine, GRID_BINDINGS, Marker, Mode, PANEL_BINDINGS, Panel,
     RECORD_BINDINGS, key_label,
 };
 use super::layout::{self, Align, VisibleColumn};
 use crate::comments::{Author, Message, Thread};
 use crate::table::{ColumnType, cell_text, single_line};
 
+/// The narrowest screen with the cell panel beside the table. On a narrower
+/// one, half the width is too little for either, so the panel goes under it.
+const SIDE_PANEL_MIN_WIDTH: u16 = 100;
+
 /// Where each part of the screen goes.
 pub struct Areas {
     pub header: Rect,
     pub body: Rect,
+    pub panel: Option<PanelArea>,
     /// The full screen width, so the divider can join the side borders.
     pub divider: Rect,
     pub status: Rect,
 }
 
+/// Where the cell panel's parts go.
+pub struct PanelArea {
+    /// Horizontal when the panel is beside the table, vertical when under it.
+    split: Direction,
+    /// The line between the table and the panel.
+    rule: Rect,
+    heading: Rect,
+    pub text: Rect,
+    /// How much text is out of view.
+    more: Rect,
+}
+
 /// The screen layout. `draw` uses it, and the event loop uses it to tell `App`
-/// how big the grid is, so the two can't disagree.
-pub fn areas(screen: Rect) -> Areas {
+/// how big the grid and the panel are, so the two can't disagree.
+pub fn areas(screen: Rect, app: &App) -> Areas {
     let inner = Block::bordered().inner(screen);
-    let [header, body, divider, status] = Layout::vertical([
-        Constraint::Length(1),
+    let [main, divider, status] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(inner);
+    let (table, panel) = match app.shown_panel() {
+        Some(_) => {
+            let (table, panel) = split_for_panel(main, screen.width, app);
+            (table, Some(panel))
+        }
+        None => (main, None),
+    };
+    let [header, body] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(table);
     let divider = Rect {
         x: screen.x,
         width: screen.width,
@@ -45,15 +68,53 @@ pub fn areas(screen: Rect) -> Areas {
     Areas {
         header,
         body,
+        panel,
         divider,
         status,
     }
 }
 
+/// Split `main` between the table and the panel. The table takes the space it
+/// needs, up to half, and the panel the rest. That depends on the table, not
+/// on the cursor's cell, so nothing jumps as the cursor moves.
+fn split_for_panel(main: Rect, screen_width: u16, app: &App) -> (Rect, PanelArea) {
+    let (split, needed, space) = if screen_width >= SIDE_PANEL_MIN_WIDTH {
+        (Direction::Horizontal, app.table_width(), main.width)
+    } else {
+        // The header and the rows.
+        let lines = app.table().rows.len().saturating_add(1);
+        let lines = u16::try_from(lines).unwrap_or(u16::MAX);
+        (Direction::Vertical, lines, main.height)
+    };
+    let [table, rule, panel] = Layout::new(
+        split,
+        [
+            Constraint::Length(needed.min(space / 2)),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ],
+    )
+    .areas(main);
+    let [heading, text, more] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+    ])
+    .areas(panel.inner(Margin::new(layout::CELL_PADDING, 0)));
+    let panel = PanelArea {
+        split,
+        rule,
+        heading,
+        text,
+        more,
+    };
+    (table, panel)
+}
+
 pub fn draw(frame: &mut Frame, app: &App) {
     let screen = frame.area();
     let table = app.table();
-    let areas = areas(screen);
+    let areas = areas(screen, app);
 
     let mut block = Block::bordered();
     if let Some(title) = &table.title {
@@ -77,12 +138,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     frame.render_widget(Line::from(divider(screen.width)), areas.divider);
     draw_status(frame, app, areas.status);
-
-    match app.mode {
-        Mode::Help => draw_help(frame, screen),
-        // The delete prompt is in the status line, over the popup.
-        Mode::Detail | Mode::ConfirmDelete(_) => draw_detail(frame, app, screen),
-        _ => {}
+    // The record view lists every field, so none is off to the side.
+    if app.mode != Mode::Record {
+        draw_hidden_columns(frame, app, areas.body, areas.divider);
+    }
+    if let (Some(panel), Some(area)) = (app.shown_panel(), &areas.panel) {
+        draw_panel(frame, app, panel, area);
+    }
+    if app.mode == Mode::Help {
+        draw_help(frame, screen);
     }
 }
 
@@ -222,6 +286,25 @@ fn grid_line(
     line
 }
 
+/// `◀ 1 more · 3 more ▶` on the divider, at the table's right edge: how many
+/// columns are scrolled off each side.
+fn draw_hidden_columns(frame: &mut Frame, app: &App, table: Rect, divider: Rect) {
+    let (left, right) = app.hidden_columns();
+    let label = more_label(left, right, ["◀", "▶"]);
+    if label.is_empty() {
+        return;
+    }
+    let label = format!(" {label} ");
+    // One cell of the line shows after the label, so it reads as part of it.
+    let width = layout::display_width(&label).min(table.width.saturating_sub(1));
+    let area = Rect {
+        x: table.right().saturating_sub(width + 1),
+        width,
+        ..divider
+    };
+    frame.render_widget(Line::styled(label, app.theme.header), area);
+}
+
 fn divider(width: u16) -> String {
     let middle = "─".repeat(usize::from(width.saturating_sub(2)));
     format!("├{middle}┤")
@@ -269,6 +352,9 @@ fn draw_input(frame: &mut Frame, area: Rect, prefix: &str, line: &CommandLine) {
     frame.set_cursor_position((x, area.y));
 }
 
+/// Status-line hints while the cell panel is open.
+const PANEL_HINTS: &str = "PgDn scroll  Esc close";
+
 /// Status-line hints in the record view.
 const RECORD_HINTS: &str = "j/k field  n/p row  Esc back";
 
@@ -285,7 +371,12 @@ fn status_line(app: &App) -> Line<'static> {
             RECORD_HINTS,
         )
     } else {
-        (format!("row {row}/{rows}  col {col}/{cols}"), STATUS_HINTS)
+        let hints = if app.panel.is_some() {
+            PANEL_HINTS
+        } else {
+            STATUS_HINTS
+        };
+        (format!("row {row}/{rows}  col {col}/{cols}"), hints)
     };
     // A message (a save result, say) wins while it's up; a reload error
     // stays until a reload succeeds, so it comes back when the message goes.
@@ -321,7 +412,10 @@ fn comment_counts(app: &App) -> Vec<String> {
 fn draw_help(frame: &mut Frame, screen: Rect) {
     let sections: [(&str, Vec<(String, &str)>); 4] = [
         ("Grid", binding_rows(GRID_BINDINGS)),
-        ("Cell detail", binding_rows(DETAIL_BINDINGS)),
+        (
+            "Cell panel (grid keys work too)",
+            binding_rows(PANEL_BINDINGS),
+        ),
         ("Record view", binding_rows(RECORD_BINDINGS)),
         (
             "Commands",
@@ -378,69 +472,131 @@ fn binding_rows<A>(bindings: &[Binding<A>]) -> Vec<(String, &'static str)> {
         .collect()
 }
 
-/// The cursor cell's full value in a popup: strings as written (newlines
-/// kept), nested JSON pretty-printed, null dimmed. Under it, the cell's
-/// comment threads.
-fn draw_detail(frame: &mut Frame, app: &App, screen: Rect) {
-    let table = app.table();
-    let (row, column) = (app.cursor.row, &table.columns[app.cursor.col]);
-    let value: Text = match table.cell(row, &column.name) {
-        None | Some(Value::Null) => Text::styled("null", app.theme.null),
-        // Tabs would be dropped by the terminal; show them as spaces.
-        Some(Value::String(text)) => Text::raw(text.replace('\t', "    ")),
-        Some(nested @ (Value::Array(_) | Value::Object(_))) => {
-            // Pretty-printing a `Value` can't fail.
-            Text::raw(serde_json::to_string_pretty(nested).unwrap_or_default())
-        }
-        Some(other) => Text::raw(other.to_string()),
-    };
-    // Name the row the way the grid shows it: by its key value, or by the same
-    // 1-based number the status line uses. (Unkeyed row IDs like `#0` are
-    // for agents, and would read as an off-by-one next to `row 1/1`.)
-    let row_name = match &table.key {
-        Some(key) => format!("{} {}", single_line(key), table.row_id(row)),
-        None => format!("row {}", row + 1),
-    };
-    let title = format!(" {} · {row_name} ", column.display_name());
+/// The cell panel: the cell's name, its text from the panel's scroll position,
+/// and how much text is out of view.
+fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: &PanelArea) {
+    draw_rule(frame, area);
+    let heading = layout::fit(&cell_name(app), area.heading.width, Align::Left);
+    frame.render_widget(Line::styled(heading, app.theme.header), area.heading);
 
-    let popup = screen.centered(Constraint::Percentage(80), Constraint::Percentage(60));
-    let block = Block::bordered().title(title);
-    let inner = block.inner(popup);
-    frame.render_widget(Clear, popup);
-    frame.render_widget(block, popup);
-
-    // Without threads the comments take two lines. With them, the value and
-    // the comments share the popup in proportion to the rows each wraps to,
-    // so a short thread leaves a long value room. The counts assume wrapping
-    // at any character; wrapping at words can need a row more, which matters
-    // only when the popup is nearly full.
-    let threads = app.cell_threads();
-    let comments = comment_lines(&threads);
-    let width = usize::from(inner.width.max(1));
-    let share = |lines: &[Line]| {
-        let rows: usize = lines
-            .iter()
-            .map(|line| line.width().div_ceil(width).max(1))
-            .sum();
-        Constraint::Fill(u16::try_from(rows).unwrap_or(u16::MAX))
-    };
-    let comments_height = if threads.is_empty() {
-        Constraint::Length(2)
-    } else {
-        share(&comments)
-    };
-    let [value_area, comments_area] =
-        Layout::vertical([share(&value.lines), comments_height]).areas(inner);
-    frame.render_widget(Paragraph::new(value).wrap(Wrap { trim: false }), value_area);
+    let lines = panel_lines(app, area.text.width);
+    let height = usize::from(area.text.height);
+    let below = lines.len().saturating_sub(panel.scroll + height);
+    let shown: Vec<Line> = lines.into_iter().skip(panel.scroll).take(height).collect();
+    frame.render_widget(Paragraph::new(shown), area.text);
     frame.render_widget(
-        Paragraph::new(comments).wrap(Wrap { trim: false }),
-        comments_area,
+        Line::styled(
+            more_label(panel.scroll, below, ["▲", "▼"]),
+            app.theme.header,
+        ),
+        area.more,
     );
 }
 
-/// The popup's comments: a heading, then every message of every thread, with
+/// The line between the table and the panel, joined to the lines it meets. A
+/// joint never replaces text, such as a title that runs past the rule.
+fn draw_rule(frame: &mut Frame, area: &PanelArea) {
+    let rule = area.rule;
+    if rule.is_empty() {
+        return;
+    }
+    let (borders, joints) = match area.split {
+        Direction::Horizontal => (
+            Borders::LEFT,
+            [
+                ((rule.x, rule.y.saturating_sub(1)), "┬"),
+                ((rule.x, rule.bottom()), "┴"),
+            ],
+        ),
+        Direction::Vertical => (
+            Borders::TOP,
+            [
+                ((rule.x.saturating_sub(1), rule.y), "├"),
+                ((rule.right(), rule.y), "┤"),
+            ],
+        ),
+    };
+    frame.render_widget(Block::new().borders(borders), rule);
+    for (position, joint) in joints {
+        if let Some(cell) = frame.buffer_mut().cell_mut(position)
+            && matches!(cell.symbol(), "─" | "│")
+        {
+            cell.set_symbol(joint);
+        }
+    }
+}
+
+/// `▲ 2 more · 5 more ▼`: how much is out of view before and after, leaving
+/// out a side with nothing. `arrows` point to the two sides.
+fn more_label(before: usize, after: usize, arrows: [&str; 2]) -> String {
+    let [back, forward] = arrows;
+    let sides = [
+        (before > 0).then(|| format!("{back} {before} more")),
+        (after > 0).then(|| format!("{after} more {forward}")),
+    ];
+    let sides: Vec<String> = sides.into_iter().flatten().collect();
+    sides.join(" · ")
+}
+
+/// `title · number 404`: the cursor's column, then its row the way the grid
+/// shows it: by its key value, or by the same 1-based number the status line
+/// uses. (Unkeyed row IDs like `#0` are for agents, and would read as an
+/// off-by-one next to `row 1/1`.)
+fn cell_name(app: &App) -> String {
+    let table = app.table();
+    let row = app.cursor.row;
+    let row_name = match &table.key {
+        Some(key) => format!("{} {}", single_line(key), single_line(&table.row_id(row))),
+        None => format!("row {}", row + 1),
+    };
+    let column = table.columns[app.cursor.col].display_name();
+    format!("{column} · {row_name}")
+}
+
+/// The panel's text, wrapped to `width`: the cursor cell's full value, then
+/// its comment threads. `fit_viewport` counts these lines to limit scrolling
+/// and `draw_panel` draws them, so the two can't disagree. Needs a cell under
+/// the cursor, like the panel itself.
+pub fn panel_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let table = app.table();
+    let value = table.cell(app.cursor.row, &table.columns[app.cursor.col].name);
+    let style = if value.is_none_or(Value::is_null) {
+        app.theme.null
+    } else {
+        Style::new()
+    };
+    let mut lines: Vec<Line> = wrap(&full_text(value), width)
+        .into_iter()
+        .map(|line| Line::styled(line, style))
+        .collect();
+    lines.push(Line::from(""));
+    lines.extend(comment_lines(&app.cell_threads(), width));
+    lines
+}
+
+/// A cell's whole value: strings as written (newlines kept), nested JSON
+/// pretty-printed.
+fn full_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => "null".to_string(),
+        Some(Value::String(text)) => text.clone(),
+        // Pretty-printing a `Value` can't fail.
+        Some(nested @ (Value::Array(_) | Value::Object(_))) => {
+            serde_json::to_string_pretty(nested).unwrap_or_default()
+        }
+        Some(other) => other.to_string(),
+    }
+}
+
+/// `layout::wrap` for text as written. The terminal would drop tabs, so they
+/// become spaces.
+fn wrap(text: &str, width: u16) -> Vec<String> {
+    layout::wrap(&text.replace('\t', "    "), width)
+}
+
+/// The panel's comments: a heading, then every message of every thread, with
 /// a blank line between threads. `none yet` without any.
-fn comment_lines(threads: &[&Thread]) -> Vec<Line<'static>> {
+fn comment_lines(threads: &[&Thread], width: u16) -> Vec<Line<'static>> {
     let bold = Style::new().add_modifier(Modifier::BOLD);
     if threads.is_empty() {
         return vec![Line::styled("Comments", bold), Line::from("none yet").dim()];
@@ -454,33 +610,39 @@ fn comment_lines(threads: &[&Thread]) -> Vec<Line<'static>> {
         if index > 0 {
             lines.push(Line::from(""));
         }
-        lines.extend(thread.messages.iter().flat_map(message_lines));
+        lines.extend(
+            thread
+                .messages
+                .iter()
+                .flat_map(|message| message_lines(message, width)),
+        );
     }
     lines
 }
 
-/// One message: the author in bold, two spaces, then the text. ratatui drops
-/// `\n` inside a `Line` (it drops every control character, so comment text
-/// can't send escape sequences to the terminal), so a multi-line message is
-/// split here: its first line goes after the author, the rest underneath.
-/// Tabs become spaces, as in the value.
-fn message_lines(message: &Message) -> Vec<Line<'static>> {
+/// One message: the author in bold, two spaces, then the text. It's wrapped
+/// as plain text first, so the author counts towards the first line. ratatui
+/// drops every control character inside a `Line`, so comment text can't send
+/// escape sequences to the terminal.
+fn message_lines(message: &Message, width: u16) -> Vec<Line<'static>> {
     let author = match message.author {
         Author::User => "user",
         Author::Agent => "agent",
     };
-    let text = message.text.replace('\t', "    ");
-    let mut text_lines = text.split('\n');
-    let first = Line::from(vec![
-        Span::styled(
-            format!("{author}  "),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(text_lines.next().unwrap_or_default().to_string()),
-    ]);
-    iter::once(first)
-        .chain(text_lines.map(|rest| Line::from(rest.to_string())))
-        .collect()
+    let mut lines: Vec<Line> = wrap(&format!("{author}  {}", message.text), width)
+        .into_iter()
+        .map(Line::from)
+        .collect();
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    if let Some(first) = lines.first_mut()
+        && let Some(text) = first.to_string().strip_prefix(author)
+    {
+        *first = Line::from(vec![
+            Span::styled(author, bold),
+            Span::raw(text.to_string()),
+        ]);
+    }
+    lines
 }
 
 /// The cursor's row as one line per field: name, `│`, value. The cursor's
@@ -690,7 +852,7 @@ mod tests {
         app.mode = Mode::Help;
         // Tall enough for every row: `popup_area` shrinks the box to the
         // screen, so a short one would cut off the end without failing.
-        assert_snapshot("help", &render_text(&mut app, 60, 44));
+        assert_snapshot("help", &render_text(&mut app, 60, 46));
     }
 
     #[test]
@@ -723,24 +885,131 @@ mod tests {
     }
 
     #[test]
-    fn detail_long_string() {
+    fn panel_long_string() {
         let mut app = app(
             r#"{"key": "id", "rows": [{"id": 7, "note": "First line of a long note that keeps going well past the width of the popup so it has to wrap.\nSecond line.\tTabbed."}]}"#,
         );
         app.cursor = Cursor { row: 0, col: 1 };
-        app.mode = Mode::Detail;
-        assert_snapshot("detail_long_string", &render_text(&mut app, 50, 16));
+        app.panel = Some(Panel::default());
+        assert_snapshot("panel_long_string", &render_text(&mut app, 50, 16));
     }
 
     #[test]
-    fn detail_nested_and_null() {
+    fn panel_nested_and_null() {
         let mut app = app(r#"[{"meta": {"labels": ["bug", "ci"], "draft": false}, "gone": null}]"#);
-        app.mode = Mode::Detail;
-        // Tall enough for the whole value: the popup is 60% of the height
-        // and doesn't scroll yet.
-        assert_snapshot("detail_nested", &render_text(&mut app, 50, 20));
+        app.panel = Some(Panel::default());
+        assert_snapshot("panel_nested", &render_text(&mut app, 50, 20));
         app.cursor = Cursor { row: 0, col: 1 };
-        assert_snapshot("detail_null", &render_text(&mut app, 50, 12));
+        assert_snapshot("panel_null", &render_text(&mut app, 50, 12));
+    }
+
+    #[test]
+    fn panel_beside_the_table() {
+        let mut app = prs_with_comments();
+        app.session_id = Some("k3f9x2".to_string());
+        app.cursor = Cursor { row: 1, col: 1 };
+        press_keys(&mut app, [KeyCode::Enter]);
+        assert_snapshot("panel_beside", &render_text(&mut app, 120, 14));
+    }
+
+    /// A table narrower than half the screen, whose `note` is 40 lines long.
+    fn long_note() -> App {
+        let note: Vec<String> = (1..=40).map(|n| format!("line {n}.")).collect();
+        let rows = json!([{"id": 1, "note": note.join("\n")}, {"id": 2, "note": "short"}]);
+        let mut app = app(&json!({"key": "id", "rows": rows}).to_string());
+        app.cursor = Cursor { row: 0, col: 1 };
+        app.panel = Some(Panel::default());
+        app
+    }
+
+    #[test]
+    fn the_panel_scrolls_to_the_last_line_and_says_what_is_out_of_view() {
+        let mut app = long_note();
+        let top = render_text(&mut app, 120, 24);
+        assert!(top.contains("line 1."), "{top}");
+        // 43 lines of text (the note, a blank line and the comments) in 18.
+        assert!(top.contains(" 25 more ▼"), "{top}");
+        assert!(!top.contains('▲'), "{top}");
+
+        press_keys(&mut app, [KeyCode::PageDown]);
+        let middle = render_text(&mut app, 120, 24);
+        assert!(middle.contains("▲ 18 more · 7 more ▼"), "{middle}");
+
+        press_keys(&mut app, [KeyCode::PageDown, KeyCode::PageDown]);
+        let end = render_text(&mut app, 120, 24);
+        assert!(end.contains("▲ 25 more "), "{end}");
+        assert!(
+            end.contains("line 40.") && end.contains("none yet"),
+            "{end}"
+        );
+        assert!(!end.contains('▼'), "{end}");
+
+        press_keys(&mut app, [KeyCode::Down]);
+        let next = render_text(&mut app, 120, 24);
+        assert!(next.contains("note · id 2"), "{next}");
+        assert!(!next.contains("more"), "{next}");
+    }
+
+    /// The table in the request for this feature: three columns that leave
+    /// half of a wide screen empty at their normal widths.
+    fn gaps() -> App {
+        app(&json!({"title": "Gaps", "key": "Gap", "rows": [
+            {"Gap": "Which program runs", "Today": "The worker always serves the stock agent, whatever the machine was built for", "Why": "You cannot yet put a factory-built agent on a machine"},
+            {"Gap": "Keys", "Today": "The worker and any code it runs can read the provider key", "Why": "Untrusted code gets your provider key. It needs a spend-capped key of its own, or a proxy"},
+        ]}).to_string())
+    }
+
+    #[test]
+    fn cut_off_columns_fill_a_wide_screen() {
+        assert_snapshot("wide_columns", &render_text(&mut gaps(), 150, 7));
+        let text = render_text(&mut gaps(), 200, 7);
+        assert!(!text.contains('…'), "{text}");
+    }
+
+    #[test]
+    fn the_divider_says_how_many_columns_are_off_screen() {
+        let mut app = prs();
+        let start = render_text(&mut app, 100, 10);
+        assert!(start.contains("─ 4 more ▶ ─┤"), "{start}");
+        press_keys(&mut app, [KeyCode::Char('$')]);
+        let end = render_text(&mut app, 100, 10);
+        assert!(end.contains("◀ ") && !end.contains('▶'), "{end}");
+        // Beside the panel, it stays under the table.
+        press_keys(&mut app, [KeyCode::Char('0'), KeyCode::Enter]);
+        let beside = render_text(&mut app, 120, 10);
+        assert!(beside.contains(" more ▶ ─┴─"), "{beside}");
+
+        let all_shown = render_text(&mut gaps(), 150, 7);
+        assert!(!all_shown.contains(" more "), "{all_shown}");
+        app.panel = None;
+        app.mode = Mode::Record;
+        let record = render_text(&mut app, 60, 14);
+        assert!(!record.contains(" more "), "{record}");
+    }
+
+    #[test]
+    fn the_split_stays_put_as_the_cursor_moves() {
+        for width in [60, 99, 100, 185] {
+            let mut app = long_note();
+            let before = areas(Rect::new(0, 0, width, 24), &app).body;
+            press_keys(&mut app, [KeyCode::Down, KeyCode::Left]);
+            assert_eq!(areas(Rect::new(0, 0, width, 24), &app).body, before);
+        }
+    }
+
+    #[test]
+    fn the_cursor_stays_on_screen_when_the_panel_opens() {
+        for (width, height) in [(185, 44), (100, 20), (80, 24)] {
+            let mut app = prs();
+            press_keys(&mut app, ['G', '$'].map(KeyCode::Char));
+            render(&mut app, width, height);
+            press_keys(&mut app, [KeyCode::Enter]);
+            render(&mut app, width, height);
+            let visible = app.visible_columns();
+            assert!(visible.iter().any(|column| column.index == 8), "{width}");
+            let body = areas(Rect::new(0, 0, width, height), &app).body;
+            assert!(app.first_row + usize::from(body.height) >= 40, "{width}");
+        }
     }
 
     #[test]
@@ -768,16 +1037,25 @@ mod tests {
 
     #[test]
     fn tiny_terminal_does_not_panic() {
-        for (width, height) in [(0, 0), (1, 1), (3, 2), (10, 3)] {
+        for (width, height) in [
+            (0, 0),
+            (1, 1),
+            (3, 2),
+            (10, 3),
+            (100, 3),
+            (100, 5),
+            (200, 1),
+        ] {
             render(&mut prs(), width, height);
             for mode in [
+                Mode::Grid,
                 Mode::Help,
-                Mode::Detail,
                 Mode::Record,
                 Mode::ConfirmDelete(vec!["c1".to_string()]),
             ] {
                 let mut app = prs();
                 app.mode = mode;
+                app.panel = Some(Panel::default());
                 render(&mut app, width, height);
             }
             // `CommentInput`'s fields are private, so type `c` instead.
@@ -810,13 +1088,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_to_an_empty_table_in_the_cell_popup_does_not_panic() {
+    fn a_reload_to_an_empty_table_with_the_panel_open_does_not_panic() {
         let mut app = prs();
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(app.mode, Mode::Detail);
+        assert!(app.panel.is_some());
         app.set_table(Table::parse("[{}]").unwrap(), Instant::now());
         render(&mut app, 60, 10);
-        assert_eq!(app.mode, Mode::Grid);
+        assert_eq!(app.panel, None);
     }
 
     fn press_keys(app: &mut App, codes: impl IntoIterator<Item = KeyCode>) {
@@ -894,7 +1172,7 @@ mod tests {
     }
 
     #[test]
-    fn comment_detail() {
+    fn panel_comments() {
         let mut app = prs_with_comments();
         let log = [
             r#"{"op":"add","id":"c1","author":"user","row_id":"404","column":"title","text":"Why is this still open?","ts":"2026-10-29T10:00:00Z"}"#,
@@ -903,8 +1181,7 @@ mod tests {
         app.set_events(comments::parse_log(&log.join("\n")).events);
         app.cursor = Cursor { row: 1, col: 1 };
         press_keys(&mut app, [KeyCode::Enter]);
-        assert_eq!(app.mode, Mode::Detail);
-        assert_snapshot("comment_detail", &render_text(&mut app, 70, 20));
+        assert_snapshot("panel_comments", &render_text(&mut app, 70, 20));
     }
 
     #[test]

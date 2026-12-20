@@ -7,7 +7,7 @@
 "│    397 │ Refactor session store to use atomic… │"
 "│    393 │ Remove dead feature flag              │"
 "│    392 │ Speed up CSV export for large tables… │"
-"├────────────────────────────────────────────────┤"
+"├───────────────────────────────────── 7 more ▶ ─┤"
 "│ row 1/40  col 1/9  ·  ? help  : command  q quit│"
 "└────────────────────────────────────────────────┘"
 --- styles
@@ -19,3 +19,4 @@ row 5: 1..9 fg=Indexed(252) bg=Indexed(236)
 row 6: 1..9 fg=Indexed(252) bg=Indexed(236)
 row 7: 1..9 fg=Indexed(252) bg=Indexed(236)
 row 8: 1..9 fg=Indexed(252) bg=Indexed(236)
+row 9: 38..48 BOLD

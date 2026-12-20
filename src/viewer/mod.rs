@@ -48,9 +48,7 @@ fn event_loop(
     while !app.should_quit {
         let now = Instant::now();
         let size = terminal.size()?;
-        fit_viewport(app, Rect::new(0, 0, size.width, size.height));
-        app.tick(now);
-        sync.tick(app, now);
+        prepare_frame(app, sync, Rect::new(0, 0, size.width, size.height), now);
         terminal.draw(|frame| render::draw(frame, app))?;
         // Wake up early when a `view.json` write is due. A resize event needs
         // no handling: the next draw uses the new size.
@@ -64,9 +62,23 @@ fn event_loop(
     Ok(())
 }
 
-/// Tell `app` how big the grid is on a screen of this size. Called before
-/// every draw, so a resize is picked up on the next frame.
+/// Everything that happens before a frame is drawn. It measures twice: a
+/// reload or a `goto` needs the current size to scroll by, and a reload can
+/// change how the screen is split and how long the panel's text is.
+fn prepare_frame(app: &mut App, sync: &mut SessionSync, screen: Rect, now: Instant) {
+    fit_viewport(app, screen);
+    app.tick(now);
+    sync.tick(app, now);
+    fit_viewport(app, screen);
+}
+
+/// Tell `app` how big the grid and the panel are on a screen of this size.
+/// Called before every draw, so a resize is picked up on the next frame.
 fn fit_viewport(app: &mut App, screen: Rect) {
-    let grid = render::areas(screen).body;
-    app.set_viewport(grid.width, grid.height);
+    let areas = render::areas(screen, app);
+    app.set_viewport(areas.body.width, areas.body.height);
+    if let Some(panel) = areas.panel {
+        let text_lines = render::panel_lines(app, panel.text.width).len();
+        app.set_panel_size(usize::from(panel.text.height), text_lines);
+    }
 }
