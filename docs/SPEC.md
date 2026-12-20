@@ -71,7 +71,7 @@ This one format is used as input to `new`/`push` and as output of `save` and `ge
 | `columns` | no | If omitted, inferred from the union of row object keys in first-seen order. |
 | `columns[].name` | yes | Matches the row object key. |
 | `columns[].type` | no | `string`, `number`, `bool`. Inferred from values if omitted. Affects alignment only (numbers right-aligned). |
-| `columns[].width` | no | Max display width. Default cap is 40. |
+| `columns[].width` | no | Max display width. Without it, the cap is 40 unless the screen has room to spare. |
 | `rows` | yes | Array of objects. Missing fields render as empty. Fields not in `columns` are ignored (when columns are explicit). |
 | `comments` | no | Only present in saved files. Same shape as `tv agent comments --all` output. Imported on open. |
 
@@ -171,7 +171,7 @@ An argument to `tv open` is treated as a file if it contains `.` or `/`, and as 
 │    412 │ Fix login redirect         │ sam    │     12 │
 │    415 │ Add retry to upload client…│ jo     │    340▸│
 │ …                                                     │
-├───────────────────────────────────────────────────────┤
+├──────────────────────────────────────────── 5 more ▶ ─┤
 │ row 2/38  col 4/9  ·  2 awaiting reply  ·  ? for help │
 └───────────────────────────────────────────────────────┘
 ```
@@ -179,11 +179,12 @@ An argument to `tv open` is treated as a file if it contains `.` or `/`, and as 
 - **Title bar:** table title and session ID. The ID is shown so the human can tell the agent which session to use.
 - **Header row:** bold; always visible.
 - **Pinned column:** the `key` column, if set, is always shown at the left during horizontal scroll.
+- **Hidden columns:** the line above the status bar says how many columns are off screen to each side, like `◀ 1 more · 3 more ▶`.
 - **Status bar:** cursor position, comment counts, transient messages (save confirmations, parse errors).
 
 ### Rendering
 
-- Column width is `min(cap, max(header width, widest cell))`, where cap is `columns[].width` or 40. Measure with display width (`unicode-width`), not byte or char count.
+- Column width is `min(cap, max(header width, widest cell))`, where cap is `columns[].width` or 40. When every column fits with room to spare, the cut-off columns without a `width` share that room. Measure with display width (`unicode-width`), not byte or char count.
 - Truncated content ends with `…`. Newlines in cells render as `↵`.
 - Horizontal scrolling moves by whole columns so the cursor column is always fully visible.
 - Numbers are right-aligned. Nulls are dimmed.

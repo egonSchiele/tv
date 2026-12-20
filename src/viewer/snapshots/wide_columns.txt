@@ -1,0 +1,11 @@
+"┌ Gaps ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐"
+"│ Gap                │ Today                                                         │ Why                                                           │"
+"│ Which program runs │ The worker always serves the stock agent, whatever the machi… │ You cannot yet put a factory-built agent on a machine         │"
+"│ Keys               │ The worker and any code it runs can read the provider key     │ Untrusted code gets your provider key. It needs a spend-capp… │"
+"├────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤"
+"│ row 1/2  col 1/3  ·  ? help  : command  q quit                                                                                                     │"
+"└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘"
+--- styles
+row 1: 1..21 BOLD, 22..85 BOLD, 86..149 BOLD
+row 2: 1..21 BOLD | REVERSED, 21..149 fg=Indexed(252) bg=Indexed(236)
+row 3: 1..21 fg=Indexed(252) bg=Indexed(236)

@@ -30,7 +30,7 @@
 | `columns` | no | Column order and settings. If omitted, inferred from the rows. |
 | `columns[].name` | yes | Matches the key in each row object. |
 | `columns[].type` | no | `string`, `number`, or `bool`. Inferred if omitted. Only affects alignment: numbers are right-aligned. |
-| `columns[].width` | no | Maximum display width. Defaults to 40. |
+| `columns[].width` | no | Maximum display width. Without it, a column is cut off at 40 unless the screen has room to spare. |
 | `rows` | yes | Array of objects, one per row. |
 | `comments` | no | Only present in saved files. A list of comment threads; see [Comments](#comments). Imported when the file is opened. |
 
@@ -112,7 +112,7 @@ A table that fails validation is rejected with an error naming the row, for exam
 | number | As written, e.g. `412`, `2.5`. |
 | boolean | `true` / `false`. |
 | null or missing | Empty (dimmed). |
-| object or array | Compact JSON, e.g. `["bug","ci"]`. The cell detail view pretty-prints it. |
+| object or array | Compact JSON, e.g. `["bug","ci"]`. The cell panel pretty-prints it. |
 
 Fields in a row that aren't in `columns` are ignored when `columns` is given.
 

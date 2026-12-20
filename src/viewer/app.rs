@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::diff;
-use super::layout::{self, VisibleColumn};
+use super::layout::{self, ColumnWidth, VisibleColumn};
 use super::theme::Theme;
 use crate::comments::{self, Add, Author, Event, Thread};
 use crate::files;
@@ -486,7 +486,7 @@ pub struct App {
     // change (live reload), add a `set_table` that recomputes `widths`, so
     // nothing can update one without the other.
     table: Table,
-    widths: Vec<u16>,
+    widths: Vec<ColumnWidth>,
     pub session_id: Option<String>, // shown in the title bar; tests may leave it None
     pub cursor: Cursor,
     pub first_row: usize, // vertical scroll offset
@@ -724,17 +724,19 @@ impl App {
         }
     }
 
-    /// The width that shows every column whole, for splitting the screen
-    /// between the grid and the panel.
+    /// The width that shows every column at its normal width, for splitting
+    /// the screen between the grid and the panel. Not the widened widths:
+    /// those depend on the split.
     pub fn table_width(&self) -> u16 {
-        layout::table_width(&self.widths)
+        let normal: Vec<u16> = self.widths.iter().map(|column| column.normal).collect();
+        layout::table_width(&normal)
     }
 
     /// The grid's columns for the current scroll and viewport. Render draws
     /// these and `scroll_into_view` checks them, so both agree on what's shown.
     pub fn visible_columns(&self) -> Vec<VisibleColumn> {
         layout::visible_columns(
-            &self.widths,
+            &layout::widen(&self.widths, self.viewport.width),
             self.table.key_column_index(),
             self.first_col,
             self.viewport.width,
@@ -744,6 +746,21 @@ impl App {
     /// Column indices in screen order: the pinned key column, then the rest.
     pub fn column_order(&self) -> Vec<usize> {
         layout::screen_order(self.table.columns.len(), self.table.key_column_index())
+    }
+
+    /// How many columns are scrolled off to the left and to the right. The
+    /// pinned column is always first on screen, so it never counts.
+    pub fn hidden_columns(&self) -> (usize, usize) {
+        let visible = self.visible_columns();
+        let order = self.column_order();
+        let through_last_visible = order
+            .iter()
+            .rposition(|&col| visible.iter().any(|column| column.index == col))
+            .map_or(0, |position| position + 1);
+        (
+            through_last_visible - visible.len(),
+            order.len() - through_last_visible,
+        )
     }
 
     /// Where the cursor's column is on screen, counting from 0 at the left.
@@ -1564,6 +1581,32 @@ mod tests {
         press_char(&mut app, '$');
         assert_eq!(app.cursor, Cursor { row: 49, col: 9 });
         assert!(app.panel.is_some());
+    }
+
+    #[test]
+    fn hidden_columns_count_each_side() {
+        // 60 cells fit seven of the ten columns.
+        let mut app = grid_app(None);
+        assert_eq!(app.hidden_columns(), (0, 3));
+        press_char(&mut app, '$');
+        assert_eq!(app.hidden_columns(), (3, 0));
+        app.move_to(0, 2);
+        assert_eq!(app.hidden_columns(), (2, 1));
+        app.set_viewport(200, 10);
+        press_char(&mut app, '0');
+        assert_eq!(app.hidden_columns(), (0, 0));
+    }
+
+    #[test]
+    fn the_pinned_column_is_never_hidden() {
+        // Keyed on `c3`, which is drawn first wherever the rest scrolls to.
+        let mut app = grid_app(Some("c3"));
+        assert_eq!(app.hidden_columns(), (0, 3));
+        press_char(&mut app, '$');
+        assert_eq!(app.hidden_columns(), (3, 0));
+
+        let app = App::new(Table::parse("[{}]").unwrap());
+        assert_eq!(app.hidden_columns(), (0, 0));
     }
 
     fn panel_scroll(app: &App) -> Option<usize> {

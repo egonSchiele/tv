@@ -138,6 +138,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     frame.render_widget(Line::from(divider(screen.width)), areas.divider);
     draw_status(frame, app, areas.status);
+    // The record view lists every field, so none is off to the side.
+    if app.mode != Mode::Record {
+        draw_hidden_columns(frame, app, areas.body, areas.divider);
+    }
     if let (Some(panel), Some(area)) = (app.shown_panel(), &areas.panel) {
         draw_panel(frame, app, panel, area);
     }
@@ -280,6 +284,25 @@ fn grid_line(
         line.spans.pop();
     }
     line
+}
+
+/// `◀ 1 more · 3 more ▶` on the divider, at the table's right edge: how many
+/// columns are scrolled off each side.
+fn draw_hidden_columns(frame: &mut Frame, app: &App, table: Rect, divider: Rect) {
+    let (left, right) = app.hidden_columns();
+    let label = more_label(left, right, ["◀", "▶"]);
+    if label.is_empty() {
+        return;
+    }
+    let label = format!(" {label} ");
+    // One cell of the line shows after the label, so it reads as part of it.
+    let width = layout::display_width(&label).min(table.width.saturating_sub(1));
+    let area = Rect {
+        x: table.right().saturating_sub(width + 1),
+        width,
+        ..divider
+    };
+    frame.render_widget(Line::styled(label, app.theme.header), area);
 }
 
 fn divider(width: u16) -> String {
@@ -925,6 +948,43 @@ mod tests {
         let next = render_text(&mut app, 120, 24);
         assert!(next.contains("note · id 2"), "{next}");
         assert!(!next.contains("more"), "{next}");
+    }
+
+    /// The table in the request for this feature: three columns that leave
+    /// half of a wide screen empty at their normal widths.
+    fn gaps() -> App {
+        app(&json!({"title": "Gaps", "key": "Gap", "rows": [
+            {"Gap": "Which program runs", "Today": "The worker always serves the stock agent, whatever the machine was built for", "Why": "You cannot yet put a factory-built agent on a machine"},
+            {"Gap": "Keys", "Today": "The worker and any code it runs can read the provider key", "Why": "Untrusted code gets your provider key. It needs a spend-capped key of its own, or a proxy"},
+        ]}).to_string())
+    }
+
+    #[test]
+    fn cut_off_columns_fill_a_wide_screen() {
+        assert_snapshot("wide_columns", &render_text(&mut gaps(), 150, 7));
+        let text = render_text(&mut gaps(), 200, 7);
+        assert!(!text.contains('…'), "{text}");
+    }
+
+    #[test]
+    fn the_divider_says_how_many_columns_are_off_screen() {
+        let mut app = prs();
+        let start = render_text(&mut app, 100, 10);
+        assert!(start.contains("─ 4 more ▶ ─┤"), "{start}");
+        press_keys(&mut app, [KeyCode::Char('$')]);
+        let end = render_text(&mut app, 100, 10);
+        assert!(end.contains("◀ ") && !end.contains('▶'), "{end}");
+        // Beside the panel, it stays under the table.
+        press_keys(&mut app, [KeyCode::Char('0'), KeyCode::Enter]);
+        let beside = render_text(&mut app, 120, 10);
+        assert!(beside.contains(" more ▶ ─┴─"), "{beside}");
+
+        let all_shown = render_text(&mut gaps(), 150, 7);
+        assert!(!all_shown.contains(" more "), "{all_shown}");
+        app.panel = None;
+        app.mode = Mode::Record;
+        let record = render_text(&mut app, 60, 14);
+        assert!(!record.contains(" more "), "{record}");
     }
 
     #[test]

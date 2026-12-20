@@ -41,7 +41,7 @@
 "│  │   :w [path]  save; default ./<title>.json          │  │"
 "│  │  :w! [path]  save, overwriting a file              │… │"
 "│  │                                                    │  │"
-"├──│ Press any key to close                             │──┤"
+"├──│ Press any key to close                             │ ─┤"
 "│ r└────────────────────────────────────────────────────┘  │"
 "└──────────────────────────────────────────────────────────┘"
 --- styles
@@ -86,4 +86,4 @@ row 38: 1..3 fg=Indexed(252) bg=Indexed(236), 4..17 BOLD
 row 39: 1..3 fg=Indexed(252) bg=Indexed(236), 4..17 BOLD
 row 40: 1..3 fg=Indexed(252) bg=Indexed(236), 4..17 BOLD
 row 41: 1..3 fg=Indexed(252) bg=Indexed(236), 4..17 BOLD
-row 43: 4..27 DIM
+row 43: 4..27 DIM, 57..58 BOLD

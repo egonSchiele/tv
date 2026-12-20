@@ -5,7 +5,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::table::{Table, cell_text};
 
-/// Max column width when the table doesn't set `columns[].width`.
+/// Column width cap when the table doesn't set `columns[].width`. `widen`
+/// goes past it when the screen has room.
 pub const DEFAULT_WIDTH_CAP: u16 = 40;
 /// Spaces on each side of a cell's text.
 pub const CELL_PADDING: u16 = 1;
@@ -26,9 +27,19 @@ pub fn display_width(text: &str) -> u16 {
     u16::try_from(text.width()).unwrap_or(u16::MAX)
 }
 
-/// Width of every column: `min(cap, max(header, widest cell))`, at least 1 so
-/// a truncated cell still has room for `…`.
-pub fn column_widths(table: &Table) -> Vec<u16> {
+/// How wide a column is drawn, depending on the space there is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColumnWidth {
+    /// `min(cap, full)`, at least 1 so a truncated cell still has room for `…`.
+    pub normal: u16,
+    /// The most it's useful to widen it to: its header or widest cell, or the
+    /// `width` the table sets, which is always the limit.
+    pub full: u16,
+}
+
+/// The widths of every column. This reads every cell, so `App` does it once
+/// per table, not per frame.
+pub fn column_widths(table: &Table) -> Vec<ColumnWidth> {
     table
         .columns
         .iter()
@@ -39,13 +50,38 @@ pub fn column_widths(table: &Table) -> Vec<u16> {
                 .map(|row| display_width(&cell_text(row.get(&column.name))))
                 .max()
                 .unwrap_or(0);
-            let cap = column.width.unwrap_or(DEFAULT_WIDTH_CAP);
-            widest_cell
-                .max(display_width(&column.display_name()))
-                .min(cap)
-                .max(1)
+            let content = widest_cell.max(display_width(&column.display_name()));
+            let capped = |cap: u16| content.min(cap).max(1);
+            ColumnWidth {
+                normal: capped(column.width.unwrap_or(DEFAULT_WIDTH_CAP)),
+                full: capped(column.width.unwrap_or(u16::MAX)),
+            }
         })
         .collect()
+}
+
+/// The widths to draw at in `total_width`. When every column fits with room to
+/// spare, the cut-off ones share it evenly until none is cut off or the room
+/// is used up. Otherwise these are the normal widths.
+pub fn widen(columns: &[ColumnWidth], total_width: u16) -> Vec<u16> {
+    let mut widths: Vec<u16> = columns.iter().map(|column| column.normal).collect();
+    let mut spare = total_width.saturating_sub(table_width(&widths));
+    while spare > 0 {
+        let cut_off: Vec<usize> = (0..columns.len())
+            .filter(|&index| widths[index] < columns[index].full)
+            .collect();
+        if cut_off.is_empty() {
+            break;
+        }
+        let count = u16::try_from(cut_off.len()).unwrap_or(u16::MAX);
+        let each = (spare / count).max(1);
+        for index in cut_off {
+            let more = each.min(spare).min(columns[index].full - widths[index]);
+            widths[index] += more;
+            spare -= more;
+        }
+    }
+    widths
 }
 
 /// Screen width one column takes: padding on both sides plus the separator.
@@ -223,8 +259,60 @@ mod tests {
     use super::*;
     use Align::{Left, Right};
 
+    /// The normal widths.
     fn widths_of(json: &str) -> Vec<u16> {
-        column_widths(&Table::parse(json).unwrap())
+        widen(&column_widths(&Table::parse(json).unwrap()), 0)
+    }
+
+    /// Column widths from `(normal, full)` pairs.
+    fn column_width_pairs(pairs: &[(u16, u16)]) -> Vec<ColumnWidth> {
+        pairs
+            .iter()
+            .map(|&(normal, full)| ColumnWidth { normal, full })
+            .collect()
+    }
+
+    #[test]
+    fn a_width_the_table_sets_is_the_limit_even_with_room() {
+        let long = "x".repeat(100);
+        let table = Table::parse(&format!(
+            r#"{{"columns": [{{"name": "a", "width": 10}}, {{"name": "b"}}], "rows": [{{"a": "{long}", "b": "{long}"}}]}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            column_widths(&table),
+            column_width_pairs(&[(10, 10), (DEFAULT_WIDTH_CAP, 100)])
+        );
+    }
+
+    #[test]
+    fn widen_shares_spare_room_between_cut_off_columns() {
+        let columns = column_width_pairs(&[(5, 5), (40, 100), (40, 100)]);
+        // Spans 8 + 43 + 43, less the last separator: 93.
+        assert_eq!(widen(&columns, 93), [5, 40, 40]);
+        assert_eq!(widen(&columns, 94), [5, 41, 40]);
+        assert_eq!(widen(&columns, 113), [5, 50, 50]);
+        assert_eq!(widen(&columns, 500), [5, 100, 100]);
+        // What one column doesn't need goes to the other.
+        let uneven = column_width_pairs(&[(40, 45), (40, 100)]);
+        assert_eq!(widen(&uneven, 85 + 30), [45, 65]);
+    }
+
+    #[test]
+    fn widen_leaves_a_table_that_doesnt_fit_alone() {
+        let columns = column_width_pairs(&[(40, 100), (40, 100)]);
+        assert_eq!(widen(&columns, 60), [40, 40]);
+        assert_eq!(widen(&[], 60), Vec::<u16>::new());
+    }
+
+    #[test]
+    fn widened_columns_all_fit() {
+        let columns = column_width_pairs(&[(3, 3), (40, 71), (40, 900), (12, 12)]);
+        for total in 107..400 {
+            let widths = widen(&columns, total);
+            assert!(table_width(&widths) <= total, "{total}: {widths:?}");
+            assert_eq!(visible_columns(&widths, None, 0, total).len(), 4);
+        }
     }
 
     #[test]

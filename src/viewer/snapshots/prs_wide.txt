@@ -15,7 +15,7 @@
 "│    376 │ Pin node version                                   │ fatima     │ draft │        51 │   │"
 "│    374 │ Rate limit password reset endpoint to prevent abu… │ jordan     │ open  │      1206 │   │"
 "│    372 │ Add pagination to /v2/orders                       │ fatima     │ draft │        16 │   │"
-"├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
+"├─────────────────────────────────────────────────────────────────────────────────────── 4 more ▶ ─┤"
 "│ row 1/40  col 1/9  ·  ? help  : command  q quit                                                  │"
 "└──────────────────────────────────────────────────────────────────────────────────────────────────┘"
 --- styles
@@ -35,3 +35,4 @@ row 13: 1..9 fg=Indexed(252) bg=Indexed(236)
 row 14: 1..9 fg=Indexed(252) bg=Indexed(236)
 row 15: 1..9 fg=Indexed(252) bg=Indexed(236)
 row 16: 1..9 fg=Indexed(252) bg=Indexed(236)
+row 17: 88..98 BOLD
