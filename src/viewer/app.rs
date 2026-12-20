@@ -1135,16 +1135,16 @@ impl App {
             Action::Right => self.move_to_position(row, position + 1),
             Action::Left => self.move_to_position(row, position.saturating_sub(1)),
             // Like vim's Ctrl-f and Ctrl-b, the view moves by a whole page too.
-            // `scroll_into_view` clamps it at the end.
             Action::PageDown => {
                 let page = self.rows_on_page(self.first_row);
-                self.first_row += page;
-                self.move_to(row + page, col);
+                let last = self.table.rows.len().saturating_sub(1);
+                self.first_row = (self.first_row + page).min(self.first_row_showing(last));
+                self.move_to_on_page(row + page, col);
             }
             Action::PageUp => {
                 self.first_row = self.first_row_showing(self.first_row.saturating_sub(1));
                 let page = self.rows_on_page(self.first_row);
-                self.move_to(row.saturating_sub(page), col);
+                self.move_to_on_page(row.saturating_sub(page), col);
             }
             Action::FirstRow => self.move_to(0, col),
             Action::LastRow => self.move_to(usize::MAX, col),
@@ -1195,6 +1195,14 @@ impl App {
         }
         self.cursor = cursor;
         self.scroll_into_view();
+    }
+
+    /// Like `move_to`, but keeps to the rows that show whole. Pages hold
+    /// different numbers of rows, so the cursor could land off the new page,
+    /// and scrolling to it would skip rows.
+    fn move_to_on_page(&mut self, row: usize, col: usize) {
+        let last_whole = self.first_row + self.rows_on_page(self.first_row) - 1;
+        self.move_to(row.clamp(self.first_row, last_whole), col);
     }
 
     /// Like `move_to`, but `position` counts columns on screen from the left
@@ -1851,6 +1859,38 @@ mod tests {
                 assert_scrolled(&app, "page up");
             }
             assert_eq!((app.cursor.row, app.first_row), (0, 0));
+        }
+    }
+
+    #[test]
+    fn paging_from_any_cursor_row_skips_nothing() {
+        // The rows that show whole: the first, and the one after the last.
+        let page = |app: &App| {
+            let end = app.first_row + app.rows_on_page(app.first_row);
+            (app.first_row, end)
+        };
+        for height in [2, 5, 20] {
+            for start in 0..40 {
+                let mut app = mixed_app("");
+                app.set_viewport(60, height);
+                app.move_to(start, 1);
+                let context = format!("from {start} at height {height}");
+                let mut presses = 0;
+                while app.cursor.row < 39 {
+                    let (_, end) = page(&app);
+                    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+                    assert!(page(&app).0 <= end, "down {context}: skipped row {end}");
+                    presses += 1;
+                    assert!(presses <= 40, "down {context}: stuck");
+                }
+                while app.cursor.row > 0 {
+                    let (first, _) = page(&app);
+                    press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+                    assert!(page(&app).1 >= first, "up {context}: skipped above {first}");
+                    presses += 1;
+                    assert!(presses <= 80, "up {context}: stuck");
+                }
+            }
         }
     }
 
