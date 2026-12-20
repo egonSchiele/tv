@@ -1,6 +1,8 @@
 "┌────────────────────────────────────────────────┐"
 "│ id │ note                                      │"
-"│  7 │ First line of a long note that keeps goi… │"
+"│  7 │ First line of a long note that keeps      │"
+"│    │ going well past the width of the popup so │"
+"│    │ it has to wrap.↵Second line. Tabbed.      │"
 "├────────────────────────────────────────────────┤"
 "│ note · id 7                                    │"
 "│ First line of a long note that keeps going     │"
@@ -8,15 +10,14 @@
 "│ wrap.                                          │"
 "│ Second line.    Tabbed.                        │"
 "│                                                │"
-"│ Comments                                       │"
-"│ none yet                                       │"
-"│                                                │"
+"│ 2 more ▼                                       │"
 "├────────────────────────────────────────────────┤"
 "│ row 1/1  col 2/2  ·  PgDn scroll  Esc close    │"
 "└────────────────────────────────────────────────┘"
 --- styles
 row 1: 1..5 BOLD, 6..49 BOLD
 row 2: 1..6 fg=Indexed(252) bg=Indexed(236), 6..49 BOLD | REVERSED
-row 4: 2..48 BOLD
-row 10: 2..10 BOLD
-row 11: 2..10 DIM
+row 3: 1..6 fg=Indexed(252) bg=Indexed(236), 6..49 BOLD | REVERSED
+row 4: 1..6 fg=Indexed(252) bg=Indexed(236), 6..49 BOLD | REVERSED
+row 6: 2..48 BOLD
+row 12: 2..48 BOLD

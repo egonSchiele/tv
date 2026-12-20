@@ -5,6 +5,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::table::{Table, cell_text};
 
+/// The most lines a wrapped cell takes in the grid. More is in the cell panel.
+pub const MAX_CELL_LINES: usize = 3;
 /// Column width cap when the table doesn't set `columns[].width`. `widen`
 /// goes past it when the screen has room.
 pub const DEFAULT_WIDTH_CAP: u16 = 40;
@@ -221,22 +223,56 @@ pub fn wrap(text: &str, width: u16) -> Vec<String> {
 
 fn wrap_line(line: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
-    // Without trailing spaces, what's left after a break is never blank.
     let mut rest = line.trim_end_matches(' ');
-    while !rest.is_empty() {
-        let fits = prefix_that_fits(rest, width).len();
-        let end = if fits == rest.len() {
-            fits
-        } else {
-            break_point(rest, fits)
-        };
-        lines.push(rest[..end].trim_end_matches(' ').to_string());
-        rest = rest[end..].trim_start_matches(' ');
+    while let Some((first, after)) = break_line(rest, width) {
+        lines.push(first.to_string());
+        rest = after;
     }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
+    lines.push(rest.to_string());
     lines
+}
+
+/// The part of `text` that goes on a line `width` wide, and the rest without
+/// the spaces at the break. `None` if it all fits on the line. `text` must
+/// not end in a space, so the rest is never blank.
+fn break_line(text: &str, width: usize) -> Option<(&str, &str)> {
+    let fits = prefix_that_fits(text, width).len();
+    let end = break_point(text, fits);
+    if fits == text.len() || end == text.len() {
+        return None;
+    }
+    let (first, after) = text.split_at(end);
+    Some((first.trim_end_matches(' '), after.trim_start_matches(' ')))
+}
+
+/// A grid cell's lines, each exactly `width` wide: `text` wrapped onto up to
+/// `max_lines` lines, the last one cut off with `…` if there's more. It stops
+/// wrapping at the limit, so a huge cell costs little.
+pub fn fit_lines(text: &str, width: u16, align: Align, max_lines: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest = text.trim_end_matches(' ');
+    while lines.len() + 1 < max_lines
+        && let Some((first, after)) = break_line(rest, usize::from(width))
+    {
+        lines.push(fit(first, width, align));
+        rest = after;
+    }
+    lines.push(fit(rest, width, align));
+    lines
+}
+
+/// How many rows fit whole in `space` lines, given their heights in order. At
+/// least 1: a row taller than the screen is still shown, cut off. Only the
+/// heights it needs are computed.
+pub fn rows_that_fit(heights: impl Iterator<Item = usize>, space: usize) -> usize {
+    heights
+        .scan(0_usize, |used, height| {
+            *used += height;
+            Some(*used)
+        })
+        .take_while(|&used| used <= space)
+        .count()
+        .max(1)
 }
 
 /// Where to break `text`, whose first `fits` bytes fit on the line: at the
@@ -435,6 +471,48 @@ mod tests {
         assert_eq!(wrap("日本", 1), ["日", "本"]);
         assert_eq!(wrap("ab", 0), ["a", "b"]);
         assert_eq!(wrap(" a b", 0).concat().replace(' ', ""), "ab");
+    }
+
+    #[test]
+    fn fit_lines_wraps_up_to_the_limit() {
+        let text = "one two three four five";
+        assert_eq!(
+            fit_lines(text, 8, Left, 3),
+            ["one two ", "three   ", "four fi…"]
+        );
+        assert_eq!(
+            fit_lines(text, 9, Left, 3),
+            ["one two  ", "three    ", "four five"]
+        );
+        assert_eq!(fit_lines("one", 5, Right, 3), ["  one"]);
+        assert_eq!(fit_lines("", 3, Left, 3), ["   "]);
+        assert_eq!(fit_lines("one   ", 3, Left, 3), ["one"]);
+    }
+
+    #[test]
+    fn fit_lines_with_a_limit_of_one_is_fit() {
+        for text in ["", "short", "much too long for it", "日本語のテキスト"] {
+            assert_eq!(fit_lines(text, 7, Left, 1), [fit(text, 7, Left)]);
+        }
+    }
+
+    #[test]
+    fn fit_lines_are_exactly_the_width() {
+        for width in 1..12 {
+            for line in fit_lines("日本語 ❤️❤️ 🦀🦀 and words", width, Left, 3) {
+                assert_eq!(display_width(&line), width, "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rows_that_fit_counts_whole_rows_and_at_least_one() {
+        let count = |heights: &[usize], space| rows_that_fit(heights.iter().copied(), space);
+        assert_eq!(count(&[1, 1, 1, 1], 3), 3);
+        assert_eq!(count(&[3, 1, 2], 5), 2);
+        assert_eq!(count(&[3, 1, 2], 6), 3);
+        assert_eq!(count(&[3, 1], 2), 1, "a row taller than the screen");
+        assert_eq!(count(&[], 5), 1);
     }
 
     #[test]

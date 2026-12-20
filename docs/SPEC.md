@@ -185,8 +185,9 @@ An argument to `tv open` is treated as a file if it contains `.` or `/`, and as 
 ### Rendering
 
 - Column width is `min(cap, max(header width, widest cell))`, where cap is `columns[].width` or 40. When every column fits with room to spare, the cut-off columns without a `width` share that room. Measure with display width (`unicode-width`), not byte or char count.
-- Truncated content ends with `…`. Newlines in cells render as `↵`.
-- Horizontal scrolling moves by whole columns so the cursor column is always fully visible.
+- A cell's text wraps onto up to 3 lines, and a row is as tall as its tallest cell on screen. `w` turns wrapping off, for one line per row. Headers are always one line.
+- Text that doesn't fit ends with `…`, also in a row cut off at the bottom of the screen. Newlines in cells render as `↵`.
+- Horizontal scrolling moves by whole columns so the cursor column is always fully visible. Vertical scrolling moves by whole rows so the cursor's row is too, unless it's taller than the screen.
 - Numbers are right-aligned. Nulls are dimmed.
 - Cursor cell: reversed. Cursor row: subtle background.
 - Comment marker: `▸` in the cell's last character, its right padding, so it never hides text. Yellow means awaiting reply; green means the agent replied last. Without color, awaiting is bold and replied is dim.
@@ -217,6 +218,7 @@ An argument to `tv open` is treated as a file if it contains `.` or `/`, and as 
 | `c` | Comment on current cell (single-line input; `Enter` submits, `Esc` cancels). If the cell already has a thread, adds to it; with several, to the newest. |
 | `d` (with the cell panel open) | Delete this cell's threads (asks; `y` deletes) |
 | `]` / `[` | Jump to next / previous cell with a comment thread, by row and then left to right on screen. Wraps around. |
+| `w` | Turn wrapping off or on. It's on when a table opens. |
 | `s` | Save: prompts for a path, defaulting to `./<title-slug>.json` |
 | `?` | Help overlay listing keys |
 | `q` | Quit (session is kept) |
