@@ -1,13 +1,20 @@
 "┌──────────────────────┐"
 "│ text    │ n │        │"
-"│ 日本語… │ 1 │        │"
-"│ 🦀 cra… │ 2 │        │"
+"│ 日本語  │ 1 │        │"
+"│ のテキ  │   │        │"
+"│ スト    │   │        │"
+"│ 🦀 crab │ 2 │        │"
+"│ 🦀 crab │   │        │"
 "│ ascii   │ 3 │        │"
+"│                      │"
 "├──────────────────────┤"
 "│ row 1/3  col 1/2  ·  │"
 "└──────────────────────┘"
 --- styles
 row 1: 1..10 BOLD, 11..14 BOLD
 row 2: 1..10 BOLD | REVERSED, 10..15 fg=Indexed(252) bg=Indexed(236)
-row 3: 1..10 fg=Indexed(252) bg=Indexed(236)
-row 4: 1..10 fg=Indexed(252) bg=Indexed(236)
+row 3: 1..10 BOLD | REVERSED, 10..15 fg=Indexed(252) bg=Indexed(236)
+row 4: 1..10 BOLD | REVERSED, 10..15 fg=Indexed(252) bg=Indexed(236)
+row 5: 1..10 fg=Indexed(252) bg=Indexed(236)
+row 6: 1..10 fg=Indexed(252) bg=Indexed(236)
+row 7: 1..10 fg=Indexed(252) bg=Indexed(236)

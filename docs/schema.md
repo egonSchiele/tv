@@ -30,7 +30,7 @@
 | `columns` | no | Column order and settings. If omitted, inferred from the rows. |
 | `columns[].name` | yes | Matches the key in each row object. |
 | `columns[].type` | no | `string`, `number`, or `bool`. Inferred if omitted. Only affects alignment: numbers are right-aligned. |
-| `columns[].width` | no | Maximum display width. Without it, a column is cut off at 40 unless the screen has room to spare. |
+| `columns[].width` | no | Maximum display width. Without it, a column is at most 40 wide unless the screen has room to spare. Longer text wraps. |
 | `rows` | yes | Array of objects, one per row. |
 | `comments` | no | Only present in saved files. A list of comment threads; see [Comments](#comments). Imported when the file is opened. |
 

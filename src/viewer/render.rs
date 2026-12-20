@@ -82,7 +82,7 @@ fn split_for_panel(main: Rect, screen_width: u16, app: &App) -> (Rect, PanelArea
         (Direction::Horizontal, app.table_width(), main.width)
     } else {
         // The header and the rows.
-        let lines = app.table().rows.len().saturating_add(1);
+        let lines = app.table_height(usize::from(main.height)).saturating_add(1);
         let lines = u16::try_from(lines).unwrap_or(u16::MAX);
         (Direction::Vertical, lines, main.height)
     };
@@ -130,7 +130,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_record(frame, app, areas.header.union(areas.body));
     } else {
         let visible = app.visible_columns();
-        frame.render_widget(header_line(app, &visible, areas.header.width), areas.header);
+        frame.render_widget(
+            Paragraph::new(header_lines(app, &visible, areas.header.width)),
+            areas.header,
+        );
         frame.render_widget(
             Paragraph::new(body_lines(app, &visible, areas.body)),
             areas.body,
@@ -150,14 +153,17 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
 }
 
-fn header_line(app: &App, visible: &[VisibleColumn], width: u16) -> Line<'static> {
-    let columns = &app.table().columns;
+/// The header is always one line, so long names are cut off with `…`.
+fn header_lines(app: &App, visible: &[VisibleColumn], width: u16) -> Vec<Line<'static>> {
     let header = app.theme.header;
-    grid_line(visible, width, Style::new(), |col| GridCell {
-        text: columns[col].display_name(),
-        align: align(columns[col].kind),
-        style: header,
-        marker: None,
+    grid_lines(visible, width, Style::new(), |shown| {
+        let column = &app.table().columns[shown.index];
+        let name = layout::fit(&column.display_name(), shown.width, align(column.kind));
+        GridCell {
+            lines: vec![name],
+            style: header,
+            marker: None,
+        }
     })
 }
 
@@ -167,35 +173,37 @@ fn body_lines(app: &App, visible: &[VisibleColumn], area: Rect) -> Vec<Line<'sta
     if table.rows.is_empty() {
         return vec![Line::from(" No rows")];
     }
-    (app.first_row..table.rows.len())
-        .take(usize::from(height))
-        .map(|row| {
-            let row_style = if row == app.cursor.row {
-                app.theme.cursor_line
-            } else {
-                Style::new()
-            };
-            grid_line(visible, width, row_style, |col| {
-                let column = &table.columns[col];
-                GridCell {
-                    text: cell_text(table.cell(row, &column.name)),
-                    align: align(column.kind),
-                    style: cell_style(app, row, col),
-                    marker: app.marker(row, col).map(|marker| match marker {
-                        Marker::Awaiting => app.theme.awaiting,
-                        Marker::Replied => app.theme.replied,
-                    }),
-                }
-            })
-        })
-        .collect()
+    let mut lines = Vec::new();
+    for row in app.first_row..table.rows.len() {
+        let room = usize::from(height).saturating_sub(lines.len());
+        if room == 0 {
+            break;
+        }
+        let row_style = if row == app.cursor.row {
+            app.theme.cursor_line
+        } else {
+            Style::new()
+        };
+        lines.extend(grid_lines(visible, width, row_style, |shown| {
+            let col = shown.index;
+            GridCell {
+                lines: app.cell_lines(row, shown, align(table.columns[col].kind), room),
+                style: cell_style(app, row, col),
+                marker: app.marker(row, col).map(|marker| match marker {
+                    Marker::Awaiting => app.theme.awaiting,
+                    Marker::Replied => app.theme.replied,
+                }),
+            }
+        }));
+    }
+    lines
 }
 
 /// The one place that decides how a body cell looks: the cursor cell is
 /// brightest, then the cursor's row and column, then everything else. A cell
 /// the last reload changed is highlighted over its row and column, but not
 /// on the cursor: that one stays reversed, the brightest thing on screen.
-/// Comment markers aren't part of this: `grid_line` draws them in the right
+/// Comment markers aren't part of this: `grid_lines` draws them in the right
 /// padding.
 fn cell_style(app: &App, row: usize, col: usize) -> Style {
     let theme = &app.theme;
@@ -232,58 +240,66 @@ fn align(kind: Option<ColumnType>) -> Align {
 /// Marks a cell with comment threads, in the cell's right padding.
 const MARKER: &str = "▸";
 
-/// What `grid_line` draws in one column.
+/// What `grid_lines` draws in one column.
 struct GridCell {
-    text: String,
-    align: Align,
+    /// The text, each line exactly as wide as the column.
+    lines: Vec<String>,
     style: Style,
     /// The comment marker's style, if the cell has threads.
     marker: Option<Style>,
 }
 
-/// The only code that lays out a grid row: each visible column's text is
-/// sized with `layout::fit`, padded, and followed by the separator. The header
-/// and body rows both go through here; `cell` says what goes in each column.
-/// Separators take `row_style`, so a highlighted row isn't striped at each `│`.
+/// The only code that lays out a grid row: each visible column's lines are
+/// padded and followed by the separator, and a cell with fewer lines than the
+/// tallest is blank below its text. The header and body rows both go through
+/// here; `cell` says what goes in each column. Separators take `row_style`, so
+/// a highlighted row isn't striped at each `│`.
 ///
-/// When the row fills `width` exactly, the last separator would sit against
+/// When a line fills `width` exactly, the last separator would sit against
 /// the right border and look doubled (`││`), so it's dropped.
-fn grid_line(
+fn grid_lines(
     visible: &[VisibleColumn],
     width: u16,
     row_style: Style,
-    cell: impl Fn(usize) -> GridCell,
-) -> Line<'static> {
+    cell: impl Fn(VisibleColumn) -> GridCell,
+) -> Vec<Line<'static>> {
     let padding = " ".repeat(usize::from(layout::CELL_PADDING));
-    let spans: Vec<Span> = visible
-        .iter()
-        .flat_map(|column| {
-            let GridCell {
-                text,
-                align,
-                style,
-                marker,
-            } = cell(column.index);
-            let sized = layout::fit(&text, column.width, align);
-            // The marker takes the right padding, so it never hides text or
-            // changes a column's width. With `CELL_PADDING` at 1, that's all
-            // of the padding.
-            let right = match marker {
-                Some(marker) => Span::styled(MARKER, style.patch(marker)),
-                None => Span::styled(padding.clone(), style),
-            };
-            [
-                Span::styled(format!("{padding}{sized}"), style),
-                right,
-                Span::styled(layout::SEPARATOR, row_style),
-            ]
+    let cells: Vec<GridCell> = visible.iter().map(|&column| cell(column)).collect();
+    let height = cells.iter().map(|cell| cell.lines.len()).max().unwrap_or(1);
+    (0..height)
+        .map(|index| {
+            let spans: Vec<Span> = visible
+                .iter()
+                .zip(&cells)
+                .flat_map(|(column, cell)| {
+                    let text = cell
+                        .lines
+                        .get(index)
+                        .cloned()
+                        .unwrap_or_else(|| " ".repeat(usize::from(column.width)));
+                    // The marker takes the first line's right padding, so it
+                    // never hides text or changes a column's width. With
+                    // `CELL_PADDING` at 1, that's all of the padding.
+                    let right = match cell.marker {
+                        Some(marker) if index == 0 => {
+                            Span::styled(MARKER, cell.style.patch(marker))
+                        }
+                        _ => Span::styled(padding.clone(), cell.style),
+                    };
+                    [
+                        Span::styled(format!("{padding}{text}"), cell.style),
+                        right,
+                        Span::styled(layout::SEPARATOR, row_style),
+                    ]
+                })
+                .collect();
+            let mut line = Line::from(spans);
+            if line.width() == usize::from(width) {
+                line.spans.pop();
+            }
+            line
         })
-        .collect();
-    let mut line = Line::from(spans);
-    if line.width() == usize::from(width) {
-        line.spans.pop();
-    }
-    line
+        .collect()
 }
 
 /// `◀ 1 more · 3 more ▶` on the divider, at the table's right edge: how many
@@ -788,7 +804,7 @@ mod tests {
                 {"text": "ascii", "n": 3}
             ]}"#,
         );
-        assert_snapshot("wide_characters", &render_text(&mut app, 24, 8));
+        assert_snapshot("wide_characters", &render_text(&mut app, 24, 12));
     }
 
     #[test]
@@ -852,7 +868,7 @@ mod tests {
         app.mode = Mode::Help;
         // Tall enough for every row: `popup_area` shrinks the box to the
         // screen, so a short one would cut off the end without failing.
-        assert_snapshot("help", &render_text(&mut app, 60, 46));
+        assert_snapshot("help", &render_text(&mut app, 60, 48));
     }
 
     #[test]
@@ -961,9 +977,26 @@ mod tests {
 
     #[test]
     fn cut_off_columns_fill_a_wide_screen() {
-        assert_snapshot("wide_columns", &render_text(&mut gaps(), 150, 7));
+        assert_snapshot("wide_columns", &render_text(&mut gaps(), 150, 9));
         let text = render_text(&mut gaps(), 200, 7);
         assert!(!text.contains('…'), "{text}");
+    }
+
+    #[test]
+    fn a_row_cut_off_at_the_bottom_ends_in_an_ellipsis() {
+        // PR 403's title takes two lines, and one is left for it.
+        let text = render_text(&mut prs(), 100, 8);
+        assert!(text.contains("backoff to the webhook…"), "{text}");
+        let text = render_text(&mut prs(), 100, 9);
+        assert!(text.contains("│ delivery worker"), "{text}");
+    }
+
+    #[test]
+    fn w_shows_one_line_per_row() {
+        let mut app = prs();
+        press_keys(&mut app, [KeyCode::Char('w')]);
+        app.message = None;
+        assert_snapshot("wrapping_off", &render_text(&mut app, 100, 12));
     }
 
     #[test]
@@ -1241,7 +1274,7 @@ mod tests {
         app.set_events(comments::parse_log(log).events);
         app.cursor = Cursor { row: 0, col: 1 };
         press_keys(&mut app, [KeyCode::Enter]);
-        let screen = render_text(&mut app, 80, 24);
+        let screen = render_text(&mut app, 80, 26);
         assert!(screen.contains("user  why?"), "{screen}");
         assert!(screen.contains("line 10"), "{screen}");
     }

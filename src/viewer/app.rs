@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::diff;
-use super::layout::{self, ColumnWidth, VisibleColumn};
+use super::layout::{self, Align, ColumnWidth, VisibleColumn};
 use super::theme::Theme;
 use crate::comments::{self, Add, Author, Event, Thread};
 use crate::files;
-use crate::table::Table;
+use crate::table::{Table, cell_text};
 
 /// Indices into `table.rows` and `table.columns`. Also names a cell in a
 /// set of highlighted cells, hence `Hash`.
@@ -116,6 +116,7 @@ pub enum Action {
     Comment,
     NextComment,
     PreviousComment,
+    ToggleWrap,
     Save,
     Quit,
 }
@@ -453,6 +454,11 @@ pub const GRID_BINDINGS: &[Binding<Action>] = &[
         help: "previous comment",
     },
     Binding {
+        keys: &[Key::char('w')],
+        action: Action::ToggleWrap,
+        help: "wrap text on/off",
+    },
+    Binding {
         keys: &[Key::char('s')],
         action: Action::Save,
         help: "save (opens :w with the default path)",
@@ -492,6 +498,8 @@ pub struct App {
     pub first_row: usize, // vertical scroll offset
     pub first_col: usize, // index of the first non-pinned column shown
     viewport: Viewport,   // set only through set_viewport
+    /// The most lines a cell takes: `MAX_CELL_LINES`, or 1 with wrapping off.
+    pub max_cell_lines: usize,
     pub theme: Theme,
     pub mode: Mode,
     /// The cell panel, while it's open.
@@ -535,6 +543,7 @@ impl App {
             first_row: 0,
             first_col: 0,
             viewport: Viewport::default(),
+            max_cell_lines: layout::MAX_CELL_LINES,
             theme: Theme::color(),
             mode: Mode::Grid,
             panel: None,
@@ -733,6 +742,57 @@ impl App {
     pub fn table_width(&self) -> u16 {
         let normal: Vec<u16> = self.widths.iter().map(|column| column.normal).collect();
         layout::table_width(&normal)
+    }
+
+    /// The lines that show every row whole, counting no further than `limit`.
+    /// Like `table_width`, it uses every column's normal width, so the split
+    /// doesn't change as the cursor moves.
+    pub fn table_height(&self, limit: usize) -> usize {
+        let columns: Vec<VisibleColumn> = self
+            .widths
+            .iter()
+            .enumerate()
+            .map(|(index, column)| VisibleColumn {
+                index,
+                width: column.normal,
+            })
+            .collect();
+        let mut lines = 0;
+        for row in 0..self.table.rows.len() {
+            if lines >= limit {
+                return limit;
+            }
+            lines += self.row_height(row, &columns);
+        }
+        lines
+    }
+
+    /// How many lines a row takes when these columns are drawn: as many as
+    /// its tallest cell.
+    fn row_height(&self, row: usize, columns: &[VisibleColumn]) -> usize {
+        columns
+            .iter()
+            .map(|&column| {
+                let lines = self.cell_lines(row, column, Align::Left, usize::MAX);
+                lines.len()
+            })
+            .max()
+            .unwrap_or(1)
+    }
+
+    /// A cell's text as the grid draws it. `row_height` counts these lines, so
+    /// scrolling and drawing agree on how tall a row is. `room` is the lines
+    /// left on screen: a row cut off at the bottom still ends in `…`.
+    pub fn cell_lines(
+        &self,
+        row: usize,
+        column: VisibleColumn,
+        align: Align,
+        room: usize,
+    ) -> Vec<String> {
+        let name = &self.table.columns[column.index].name;
+        let text = cell_text(self.table.cell(row, name));
+        layout::fit_lines(&text, column.width, align, self.max_cell_lines.min(room))
     }
 
     /// The grid's columns for the current scroll and viewport. Render draws
@@ -1067,7 +1127,6 @@ impl App {
     fn perform(&mut self, action: Action) {
         let Cursor { row, col } = self.cursor;
         let position = self.cursor_position();
-        let page = self.page_size();
         match action {
             Action::Down => self.move_to(row + 1, col),
             Action::Up => self.move_to(row.saturating_sub(1), col),
@@ -1076,14 +1135,16 @@ impl App {
             Action::Right => self.move_to_position(row, position + 1),
             Action::Left => self.move_to_position(row, position.saturating_sub(1)),
             // Like vim's Ctrl-f and Ctrl-b, the view moves by a whole page too.
-            // `scroll_into_view` clamps it at the end.
             Action::PageDown => {
-                self.first_row += page;
-                self.move_to(row + page, col);
+                let page = self.rows_on_page(self.first_row);
+                let last = self.table.rows.len().saturating_sub(1);
+                self.first_row = (self.first_row + page).min(self.first_row_showing(last));
+                self.move_to_on_page(row + page, col);
             }
             Action::PageUp => {
-                self.first_row = self.first_row.saturating_sub(page);
-                self.move_to(row.saturating_sub(page), col);
+                self.first_row = self.first_row_showing(self.first_row.saturating_sub(1));
+                let page = self.rows_on_page(self.first_row);
+                self.move_to_on_page(row.saturating_sub(page), col);
             }
             Action::FirstRow => self.move_to(0, col),
             Action::LastRow => self.move_to(usize::MAX, col),
@@ -1109,6 +1170,13 @@ impl App {
                 let text = format!("w {}", self.default_save_path().display());
                 self.mode = Mode::Command(CommandLine::new(text));
             }
+            // The next draw scrolls to the cursor, as after a resize.
+            Action::ToggleWrap => {
+                let wrapping = self.max_cell_lines > 1;
+                self.max_cell_lines = if wrapping { 1 } else { layout::MAX_CELL_LINES };
+                let state = if wrapping { "off" } else { "on" };
+                self.set_message(format!("wrapping is {state}"));
+            }
             Action::Quit => self.should_quit = true,
         }
     }
@@ -1129,6 +1197,14 @@ impl App {
         self.scroll_into_view();
     }
 
+    /// Like `move_to`, but keeps to the rows that show whole. Pages hold
+    /// different numbers of rows, so the cursor could land off the new page,
+    /// and scrolling to it would skip rows.
+    fn move_to_on_page(&mut self, row: usize, col: usize) {
+        let last_whole = self.first_row + self.rows_on_page(self.first_row) - 1;
+        self.move_to(row.clamp(self.first_row, last_whole), col);
+    }
+
     /// Like `move_to`, but `position` counts columns on screen from the left
     /// (clamped), not table indices.
     fn move_to_position(&mut self, row: usize, position: usize) {
@@ -1138,18 +1214,28 @@ impl App {
         self.move_to(row, col);
     }
 
+    /// Columns first: how tall a row is depends on which columns show.
     fn scroll_into_view(&mut self) {
-        let height = self.page_size();
-        let Cursor { row, col } = self.cursor;
-        if row < self.first_row {
-            self.first_row = row;
-        } else if row >= self.first_row + height {
-            self.first_row = row + 1 - height;
-        }
-        // Don't leave empty space below the last row, e.g. after the
-        // terminal gets taller.
-        self.first_row = self.first_row.min(self.max_first_row());
+        self.scroll_to_column();
+        self.scroll_to_row();
+    }
 
+    fn scroll_to_row(&mut self) {
+        let row = self.cursor.row;
+        let last = self.table.rows.len().saturating_sub(1);
+        // The least scrolling down that shows the cursor's row whole, but
+        // never past the row itself.
+        self.first_row = self
+            .first_row
+            .max(self.first_row_showing(row))
+            .min(row)
+            // Don't leave empty space below the last row, e.g. after the
+            // terminal gets taller.
+            .min(self.first_row_showing(last));
+    }
+
+    fn scroll_to_column(&mut self) {
+        let col = self.cursor.col;
         // A reload can leave `first_col` past the last column; then start
         // from the left again. This comes before the pinned-column return,
         // which would otherwise skip it and leave only the key column on
@@ -1181,13 +1267,24 @@ impl App {
         }
     }
 
-    /// Rows in a page: the grid's height, but at least 1 before the first frame.
-    fn page_size(&self) -> usize {
-        usize::from(self.viewport.height.max(1))
+    /// The first row to scroll to so that `row` shows whole, as the last one
+    /// on screen.
+    fn first_row_showing(&self, row: usize) -> usize {
+        let through = (row + 1).min(self.table.rows.len());
+        through.saturating_sub(self.rows_on_screen((0..through).rev()))
     }
 
-    fn max_first_row(&self) -> usize {
-        self.table.rows.len().saturating_sub(self.page_size())
+    /// How many rows show whole when scrolled to `first_row`.
+    fn rows_on_page(&self, first_row: usize) -> usize {
+        self.rows_on_screen(first_row..self.table.rows.len())
+    }
+
+    /// How many of `rows`, one after another, fit in the grid. It counts 1
+    /// line before the first frame.
+    fn rows_on_screen(&self, rows: impl Iterator<Item = usize>) -> usize {
+        let columns = self.visible_columns();
+        let heights = rows.map(|row| self.row_height(row, &columns));
+        layout::rows_that_fit(heights, usize::from(self.viewport.height.max(1)))
     }
 }
 
@@ -1641,6 +1738,173 @@ mod tests {
             assert_eq!(app.hidden_columns(), (0, 0), "{key:?}");
             assert_eq!(app.cursor.col, 9, "{key:?}");
         }
+    }
+
+    /// 40 rows whose `note` wraps onto 1, 2 or 3 lines at 40 wide, and a long
+    /// `more` column, so scrolling sideways changes the heights too.
+    fn mixed_app(key: &str) -> App {
+        let rows: Vec<String> = (0..40)
+            .map(|row| {
+                let note = "some words ".repeat(1 + (row * 7) % 13);
+                let more = "more words ".repeat(1 + (row * 5) % 11);
+                format!(r#"{{"id": "r{row}", "note": "{note}", "n": {row}, "more": "{more}"}}"#)
+            })
+            .collect();
+        let json = format!(r#"{{{key}"rows": [{}]}}"#, rows.join(", "));
+        App::new(Table::parse(&json).unwrap())
+    }
+
+    fn height_of(app: &App, rows: std::ops::RangeInclusive<usize>) -> usize {
+        let columns = app.visible_columns();
+        rows.map(|row| app.row_height(row, &columns)).sum()
+    }
+
+    /// The cursor's row shows whole, or from its top if it's taller than the
+    /// screen, and there's no empty space that a row above could fill.
+    fn assert_scrolled(app: &App, context: &str) {
+        let (first, row) = (app.first_row, app.cursor.row);
+        let space = usize::from(app.viewport.height.max(1));
+        assert!(first <= row, "{context}");
+        assert!(
+            first == row || height_of(app, first..=row) <= space,
+            "{context}: rows {first}..={row}"
+        );
+        assert!(
+            first == 0 || height_of(app, first - 1..=39) > space,
+            "{context}: empty space below"
+        );
+    }
+
+    #[test]
+    fn wrapped_rows_have_different_heights() {
+        let mut app = mixed_app("");
+        app.set_viewport(60, 10);
+        let columns = app.visible_columns();
+        let mut heights: Vec<usize> = (0..40).map(|row| app.row_height(row, &columns)).collect();
+        heights.sort_unstable();
+        heights.dedup();
+        assert_eq!(heights, [1, 2, 3]);
+    }
+
+    #[test]
+    fn the_cursor_row_shows_whole_wherever_it_goes() {
+        for key in ["", r#""key": "id", "#] {
+            for (width, height) in [
+                (60, 10),
+                (60, 7),
+                (120, 12),
+                (30, 4),
+                (60, 2),
+                (60, 1),
+                (8, 3),
+            ] {
+                let mut app = mixed_app(key);
+                app.set_viewport(width, height);
+                let moves = [
+                    "jjjjjjjjjjjj",
+                    "l",
+                    "kkkk",
+                    "ll",
+                    "G",
+                    "kkkkkkkk",
+                    "h",
+                    "w",
+                    "jj",
+                    "w",
+                    "g",
+                    "$",
+                    "G",
+                    "0",
+                ];
+                for (step, character) in moves.concat().chars().enumerate() {
+                    press_char(&mut app, character);
+                    app.set_viewport(width, height); // what the event loop does
+                    assert_scrolled(&app, &format!("{width}x{height} step {step} `{character}`"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resizing_keeps_a_wrapped_cursor_row_whole() {
+        let mut app = mixed_app("");
+        app.set_viewport(60, 10);
+        app.move_to(20, 1);
+        for (width, height) in [(60, 3), (25, 5), (200, 30), (60, 10), (200, 60)] {
+            app.set_viewport(width, height);
+            assert_scrolled(&app, &format!("{width}x{height}"));
+        }
+    }
+
+    #[test]
+    fn paging_shows_every_wrapped_row() {
+        for height in [1, 2, 5, 10] {
+            let mut app = mixed_app("");
+            app.set_viewport(60, height);
+            let mut next = 0; // the first row not seen yet
+            for _ in 0..100 {
+                assert!(
+                    app.first_row <= next,
+                    "skipped row {next} at height {height}"
+                );
+                next = next.max(app.first_row + app.rows_on_page(app.first_row));
+                press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+            }
+            assert_eq!((app.cursor.row, next), (39, 40));
+
+            for _ in 0..100 {
+                let before = app.first_row;
+                press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+                assert!(app.first_row < before || app.cursor.row == 0);
+                assert_scrolled(&app, "page up");
+            }
+            assert_eq!((app.cursor.row, app.first_row), (0, 0));
+        }
+    }
+
+    #[test]
+    fn paging_from_any_cursor_row_skips_nothing() {
+        // The rows that show whole: the first, and the one after the last.
+        let page = |app: &App| {
+            let end = app.first_row + app.rows_on_page(app.first_row);
+            (app.first_row, end)
+        };
+        for height in [2, 5, 20] {
+            for start in 0..40 {
+                let mut app = mixed_app("");
+                app.set_viewport(60, height);
+                app.move_to(start, 1);
+                let context = format!("from {start} at height {height}");
+                let mut presses = 0;
+                while app.cursor.row < 39 {
+                    let (_, end) = page(&app);
+                    press(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+                    assert!(page(&app).0 <= end, "down {context}: skipped row {end}");
+                    presses += 1;
+                    assert!(presses <= 40, "down {context}: stuck");
+                }
+                while app.cursor.row > 0 {
+                    let (first, _) = page(&app);
+                    press(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+                    assert!(page(&app).1 >= first, "up {context}: skipped above {first}");
+                    presses += 1;
+                    assert!(presses <= 80, "up {context}: stuck");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn w_turns_wrapping_off_and_on() {
+        let mut app = mixed_app("");
+        app.set_viewport(60, 10);
+        assert!(app.rows_on_page(0) < 10);
+        press_char(&mut app, 'w');
+        assert_eq!(app.rows_on_page(0), 10);
+        assert_eq!(message(&app), Some("wrapping is off"));
+        press_char(&mut app, 'w');
+        assert!(app.rows_on_page(0) < 10);
+        assert_eq!(message(&app), Some("wrapping is on"));
     }
 
     fn panel_scroll(app: &App) -> Option<usize> {
