@@ -19,7 +19,7 @@
 
 ## Where the logic lives
 - **Panel state:** one field, `panel: Option<Panel>`, where `Panel` holds the scroll position. A closed panel can't have a leftover scroll position.
-- **Scroll reset:** only `move_to` does it, when the cell changes. Every cursor move already goes through `move_to`.
+- **Scroll reset:** `move_to` does it when the cursor's index changes, and every cursor move already goes through `move_to`. `set_table` does it when a reload puts another row at the same index.
 - **Screen split:** `areas()` returns the table's and the panel's rectangles. Drawing and the event loop both call it, as they do today. It uses the normal column widths, so widening can't affect the split.
 - **Panel text:** one function returns the wrapped lines. Drawing shows them, and `App` counts them to stop scrolling at the end. Drawing still never changes state.
 - **Widened columns:** a pure function in `layout.rs` works them out from the space available. They aren't stored, so they can't go stale.

@@ -582,9 +582,12 @@ impl App {
         self.refold();
         self.move_to(cursor.row, cursor.col); // clamps and scrolls into view
         // Rows added above move the cursor's index but not its cell, so the
-        // panel stays where the human was reading.
+        // panel stays where the human was reading. `move_to` can't tell that
+        // another row has taken the cursor's index, so that's reset here.
         if (self.row_id(), self.column_name()) == cell {
             self.panel = panel;
+        } else if let Some(panel) = &mut self.panel {
+            panel.scroll = 0;
         }
         // The panel, Record and ConfirmDelete need a cell under the cursor,
         // which `cell_or_message` checks before opening them. Comment knows
@@ -1919,6 +1922,28 @@ mod tests {
         assert_eq!(reload(moved), Some(7));
         let gone = r#"{"c0": "new", "c2": "x"}"#;
         assert_eq!(reload(gone), Some(0));
+    }
+
+    #[test]
+    fn a_reload_that_puts_the_next_row_under_the_cursor_starts_at_the_top() {
+        let table = |ids: &[&str]| {
+            let rows: Vec<String> = ids
+                .iter()
+                .map(|id| format!(r#"{{"id": "{id}"}}"#))
+                .collect();
+            let json = format!(r#"{{"key": "id", "rows": [{}]}}"#, rows.join(", "));
+            Table::parse(&json).unwrap()
+        };
+        let mut app = App::new(table(&["a", "b", "c"]));
+        app.move_to(1, 0);
+        app.panel = Some(Panel {
+            scroll: 7,
+            height: 10,
+        });
+        // Row `b` is gone, so `c` takes its index.
+        app.set_table(table(&["a", "c"]), Instant::now());
+        assert_eq!(app.row_id().as_deref(), Some("c"));
+        assert_eq!(panel_scroll(&app), Some(0));
     }
 
     #[test]
